@@ -1,5 +1,8 @@
 """MSB Ledger API.  Run:  uvicorn main:app --port 8040"""
-import datetime, os
+import datetime, os, sys
+# make the sibling modules (db, engine, ...) importable however the app is loaded: `uvicorn main:app` from backend/,
+# or `backend.main:app` from the project root as Vercel does
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from decimal import Decimal
 from typing import Optional
 import bcrypt, jwt
@@ -12,10 +15,18 @@ from db import tx, one, all_, D, r2, Rule
 import engine, importer, reports
 
 SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-change-me')
-if os.environ.get('VERCEL') and 'MSB_SECRET' not in os.environ:
-    # never run a public deployment with the development signing key
-    raise RuntimeError('Set the MSB_SECRET environment variable in Vercel (a long random string).')
+# On Vercel, refuse to serve anything until the required settings exist (never run a public deployment with
+# the development signing key, or point it at a database on localhost). The page names what's missing, never values.
+MISSING = [k for k in ('MSB_SECRET', 'DATABASE_URL') if os.environ.get('VERCEL') and not os.environ.get(k)]
 app = FastAPI(title='MSB Ledger')
+
+if MISSING:
+    from fastapi.responses import PlainTextResponse
+
+    @app.middleware('http')
+    async def missing_settings(request, call_next):
+        return PlainTextResponse('MSB Ledger is not configured yet.\n\nMissing environment variable(s): ' + ', '.join(MISSING) +
+                                 '\n\nAdd them in Vercel under Settings > Environment Variables (tick Production), then redeploy.\n', status_code=500)
 
 ROLES = {
     'admin': {'*'},
@@ -1017,7 +1028,11 @@ DIST = os.path.join(os.path.dirname(__file__), '..', 'frontend', 'dist')
 if os.path.isdir(DIST):
     app.mount('/assets', StaticFiles(directory=os.path.join(DIST, 'assets')), name='assets')
 
+    _ROOT = os.path.realpath(DIST)
+
     @app.get('/{path:path}')
     def spa(path: str):
-        f = os.path.join(DIST, path)
-        return FileResponse(f if path and os.path.isfile(f) else os.path.join(DIST, 'index.html'))
+        # a real file (favicon, icons) if there is one inside dist, otherwise the app page (/admin, /sales, /pos, ...)
+        f = os.path.realpath(os.path.join(DIST, path))
+        ok_file = path and f.startswith(_ROOT + os.sep) and os.path.isfile(f)
+        return FileResponse(f if ok_file else os.path.join(DIST, 'index.html'))

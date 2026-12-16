@@ -1,7 +1,7 @@
 # Deploying MSB Ledger to Vercel + Neon
 
 **How it runs**
-- **Vercel** serves the web screens (`frontend/`, built with `npm run build`) and runs the API (`backend/`) as one Python function, `api/index.py`.
+- **Vercel** runs the app as one FastAPI function (`backend/main.py`, set in `pyproject.toml`) that answers every address: the API and the web screens (`frontend/`, built during deployment).
 - **Neon** holds the PostgreSQL database.
 - **Importing from SQL Account and Peachtree stays on the office PC.** It needs Firebird and the company files, which Vercel doesn't have. Run it on the PC with `DATABASE_URL` pointing at Neon. The office *Re-import* button won't work on Vercel.
 - Dates are kept on Brunei time (`MSB_TIMEZONE`, default `Asia/Brunei`), because Vercel and Neon run on UTC.
@@ -53,14 +53,14 @@ cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password
 | `MSB_POS_COMPANY` | `MUSTAWA` (optional, that's the default) |
 
    Or use Vercel's Neon integration, which adds `DATABASE_URL` for you.
-3. Deploy. Then open `https://<your-app>.vercel.app/` and check `/admin`, `/sales` and `/pos`.
+3. Deploy. If a setting is missing, every page says which one. Then open `https://<your-app>.vercel.app/` and check `/admin`, `/sales` and `/pos`.
 
 ## What's in the repository
 | File | Purpose |
 |---|---|
-| `vercel.json` | Build command, output folder, the API function, and routes so `/admin`, `/sales`, `/pos` reach the app |
-| `api/index.py` | Vercel's entry point; loads the FastAPI app from `backend/` |
-| `requirements.txt` | Python packages for the function |
+| `pyproject.toml` | Python packages, and `[tool.vercel] entrypoint = "backend.main:app"` |
+| `vercel.json` | Builds the web screens, and keeps bulky files (node_modules, sources, tests) out of the function |
+| `requirements.txt` | Same Python packages, for installing on a PC |
 | `.vercelignore` | Keeps the local database, `.env` and build output out of uploads |
 | `.env.example` | Every setting with its default; copy to `.env` locally |
 | `scripts/push_to_neon.ps1` | Copies the local database into Neon |

@@ -1,53 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "cd frontend && npm ci",
-  "buildCommand": "cd frontend && npm run build",
-  "outputDirectory": "frontend/dist",
+  "buildCommand": "cd frontend && npm ci && npm run build",
   "functions": {
-    "api/index.py": {
+    "backend/main.py": {
       "maxDuration": 60,
-      "includeFiles": "{backend/**,frontend/dist/**}"
+      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,frontend/public/**,data/**,scripts/**,backend/test_*.py,*.md,TEST_RESULTS.txt,start.ps1}"
     }
-  },
-  "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/admin/(.*)",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/admin",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/sales/(.*)",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/sales",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/pos/(.*)",
-      "destination": "/index.html"
-    },
-    {
-      "source": "/pos",
-      "destination": "/index.html"
-    }
-  ],
-  "headers": [
-    {
-      "source": "/api/(.*)",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-store"
-        }
-      ]
-    }
-  ]
+  }
 }
