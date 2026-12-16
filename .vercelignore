@@ -4,3 +4,6 @@ frontend/dist/
 **/__pycache__/
 TEST_RESULTS.txt
 start.ps1
+.env
+.env.*
+!.env.example

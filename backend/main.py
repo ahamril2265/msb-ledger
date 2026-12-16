@@ -3,6 +3,7 @@ import datetime, os
 from decimal import Decimal
 from typing import Optional
 import bcrypt, jwt
+import envfile  # noqa: F401  (reads ../.env first)
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, FileResponse
 from fastapi.staticfiles import StaticFiles

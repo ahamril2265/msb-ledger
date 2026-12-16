@@ -6,6 +6,12 @@
 - **Importing from SQL Account and Peachtree stays on the office PC.** It needs Firebird and the company files, which Vercel doesn't have. Run it on the PC with `DATABASE_URL` pointing at Neon. The office *Re-import* button won't work on Vercel.
 - Dates are kept on Brunei time (`MSB_TIMEZONE`, default `Asia/Brunei`), because Vercel and Neon run on UTC.
 
+## Settings: `.env` locally, the dashboard on Vercel
+- **On this PC:** settings live in `.env` in the project folder. Copy `.env.example` to `.env` and fill in what you need. Git ignores `.env`, so your Neon password never gets committed. Anything already set in the real environment wins over the file.
+- **On Vercel:** there's no `.env` file. Enter the same names under **Project → Settings → Environment Variables** (step 4).
+
+The commands below use `$env:...` for one-off runs. Putting the same values in `.env` works too.
+
 ## 1. Create the Neon database
 1. In Neon, create a project in the region closest to your users (Singapore, `aws-ap-southeast-1`).
 2. Copy two connection strings from **Connect**:
@@ -55,7 +61,8 @@ cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password
 | `vercel.json` | Build command, output folder, the API function, and routes so `/admin`, `/sales`, `/pos` reach the app |
 | `api/index.py` | Vercel's entry point; loads the FastAPI app from `backend/` |
 | `requirements.txt` | Python packages for the function |
-| `.vercelignore` | Keeps the local database and build output out of uploads |
+| `.vercelignore` | Keeps the local database, `.env` and build output out of uploads |
+| `.env.example` | Every setting with its default; copy to `.env` locally |
 | `scripts/push_to_neon.ps1` | Copies the local database into Neon |
 | `backend/set_password.py` | Sets a login's password |
 

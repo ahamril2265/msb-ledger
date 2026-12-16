@@ -22,3 +22,4 @@ Thumbs.db
 
 # Vercel CLI link folder
 .vercel/
+!.env.example

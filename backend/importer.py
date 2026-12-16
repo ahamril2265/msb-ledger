@@ -6,6 +6,7 @@ Documents entered in MSB Ledger are kept.  Income/expense balances roll into ret
 """
 import collections, datetime, os, shutil, sys, tempfile, zipfile
 from decimal import Decimal
+import envfile  # noqa: F401
 from db import one, all_, D, r2, Rule
 import engine
 

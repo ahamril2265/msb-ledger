@@ -1,4 +1,5 @@
 import os, time
+import envfile  # noqa: F401  (reads ../.env before any setting below is used)
 from contextlib import contextmanager
 from decimal import Decimal
 import psycopg
