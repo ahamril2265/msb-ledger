@@ -1,0 +1,36 @@
+-- Idempotent upgrades applied on top of schema.sql (safe to run any number of times).
+
+-- POS: cashier role
+ALTER TABLE app_user DROP CONSTRAINT IF EXISTS app_user_role_check;
+ALTER TABLE app_user ADD CONSTRAINT app_user_role_check CHECK (role IN ('admin','bookkeeper','sales','store','field_sales','cashier'));
+
+-- POS: how a cash sale was paid
+ALTER TABLE document ADD COLUMN IF NOT EXISTS pay_method text;          -- cash | card | ewallet
+ALTER TABLE document ADD COLUMN IF NOT EXISTS tendered numeric(14,2);   -- cash handed over
+
+-- POS: till shifts (opening float -> sales -> cash count)
+CREATE TABLE IF NOT EXISTS pos_shift (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company, user_id int NOT NULL REFERENCES app_user,
+  shift_no text NOT NULL, opened_at timestamptz NOT NULL DEFAULT now(), opening_float numeric(14,2) NOT NULL DEFAULT 0,
+  closed_at timestamptz, expected_cash numeric(14,2), counted_cash numeric(14,2), note text
+);
+CREATE UNIQUE INDEX IF NOT EXISTS pos_shift_one_open ON pos_shift(company_id, user_id) WHERE closed_at IS NULL;
+ALTER TABLE document ADD COLUMN IF NOT EXISTS shift_id int REFERENCES pos_shift;
+
+-- POS (modelled on SQL-POS): payment types, split payments, cash in / out, remembered float
+CREATE TABLE IF NOT EXISTS pos_paytype (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company, code text NOT NULL, name text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('cash','card','online')), account_id int NOT NULL REFERENCES account,
+  sort int NOT NULL DEFAULT 0, active boolean NOT NULL DEFAULT true, UNIQUE (company_id, code)
+);
+CREATE TABLE IF NOT EXISTS document_payment (
+  id serial PRIMARY KEY, document_id int NOT NULL REFERENCES document ON DELETE CASCADE,
+  paytype_id int NOT NULL REFERENCES pos_paytype, amount numeric(14,2) NOT NULL CHECK (amount > 0), reference text
+);
+CREATE INDEX IF NOT EXISTS document_payment_doc ON document_payment(document_id);
+CREATE TABLE IF NOT EXISTS pos_cash_move (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company, shift_id int NOT NULL REFERENCES pos_shift,
+  user_id int NOT NULL REFERENCES app_user, kind text NOT NULL CHECK (kind IN ('in','out')), amount numeric(14,2) NOT NULL CHECK (amount > 0),
+  reason text NOT NULL, document_id int REFERENCES document, created_at timestamptz NOT NULL DEFAULT now()
+);
+ALTER TABLE company ADD COLUMN IF NOT EXISTS pos_default_float numeric(14,2) NOT NULL DEFAULT 100;

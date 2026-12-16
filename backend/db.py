@@ -1,0 +1,46 @@
+import os, time
+from contextlib import contextmanager
+from decimal import Decimal
+import psycopg
+from psycopg.rows import dict_row
+
+# Neon (and Vercel's Neon integration) provide DATABASE_URL; locally the project's own PostgreSQL on port 5434 is used.
+DSN = os.environ.get('DATABASE_URL') or os.environ.get('MSB_DSN', 'host=localhost port=5434 dbname=msbledger user=msb')
+
+# Business dates are Brunei dates. Servers (Vercel, Neon) run on UTC, so set the zone for Python and for every
+# database session; otherwise a sale at 7am in Brunei would be dated the day before.
+APP_TZ = os.environ.get('MSB_TIMEZONE', 'Asia/Brunei')
+os.environ['TZ'] = APP_TZ
+if hasattr(time, 'tzset'):
+    time.tzset()
+
+
+@contextmanager
+def tx():
+    """One transaction: commits on success, rolls back on any error."""
+    with psycopg.connect(DSN, row_factory=dict_row) as con:
+        with con.cursor() as cur:
+            cur.execute("SELECT set_config('TimeZone', %s, false)", (APP_TZ,))
+            yield cur
+
+
+def one(cur, sql, *args):
+    cur.execute(sql, args)
+    return cur.fetchone()
+
+
+def all_(cur, sql, *args):
+    cur.execute(sql, args)
+    return cur.fetchall()
+
+
+def D(v) -> Decimal:
+    return Decimal(str(v or 0))
+
+
+def r2(v) -> Decimal:
+    return D(v).quantize(Decimal('0.01'))
+
+
+class Rule(Exception):
+    """A business-rule violation shown to the user (HTTP 400)."""

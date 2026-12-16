@@ -1,0 +1,426 @@
+
+1. Sign-in & security
+  PASS  owner can sign in
+  PASS  wrong password is refused (401)
+  PASS  unknown user is refused (401)
+  PASS  username is case-insensitive
+  PASS  no token -> 401
+  PASS  forged token -> 401
+  PASS  company required for company data
+  PASS  field sales sees no cost flag
+  PASS  storekeeper sees cost
+  PASS  demo user owner can sign in
+  PASS  demo user books can sign in
+  PASS  demo user counter can sign in
+  PASS  demo user store can sign in
+  PASS  demo user ali can sign in
+  PASS  demo user siti can sign in
+
+2. Role permissions
+  PASS  field sales: can search stock
+  PASS  field sales: can see customers
+  PASS  field sales: cannot list invoices
+  PASS  field sales: cannot open trial balance
+  PASS  field sales: cannot see suppliers
+  PASS  field sales: item has no cost fields
+  PASS  field sales: item detail hides cost and stock card
+  PASS  field sales: cannot create an invoice
+  PASS  counter: can list invoices
+  PASS  counter: cannot open trial balance
+  PASS  counter: can open sales by item
+  PASS  counter: cannot post a journal
+  PASS  counter: cannot receive goods
+  PASS  counter: no cost on items
+  PASS  counter: dashboard hides profit and stock value
+  PASS  store: can list goods received
+  PASS  store: can list stock adjustments
+  PASS  store: can list delivery orders
+  PASS  store: cannot list invoices
+  PASS  store: cannot see customer list
+  PASS  store: can open stock value report
+  PASS  store: cannot open P&L
+  PASS  bookkeeper: can open trial balance
+  PASS  bookkeeper: cannot re-import (owner only)
+  PASS  store: cannot change period lock
+  PASS  counter: cannot change currency
+
+3. Customers, suppliers & items
+  PASS  create customer
+  PASS  new customer gets its own account under Trade Debtors
+  PASS  new customer starts at zero balance
+  PASS  customer search finds it
+  PASS  create supplier
+  PASS  create item with a pack size (storekeeper)
+  PASS  item has base unit and BOX of 12
+  PASS  pack barcode finds the item in BOX unit
+  PASS  item barcode finds the item in base unit
+  PASS  unknown barcode -> 404
+  PASS  new item with no stock shows in reorder list
+  PASS  counter sales cannot create items
+  PASS  weighted average: 10 @1.00 + 24 @1.50 = 34 @ 1.3529
+  PASS  stock value = 46.00
+  PASS  item no longer below reorder level
+
+4. Sales chain: quotation > order > delivery > invoice
+  PASS  quotation confirmed
+  PASS  quotation posts nothing to the ledger
+  PASS  quotation does not move stock
+  PASS  convert quotation -> sales order (draft with same lines)
+  PASS  sales order copied lines, unit and source
+  PASS  cannot convert an unconfirmed draft
+  PASS  counter sales may not create delivery orders (store does)
+  PASS  quotation is closed once converted
+  PASS  closed quotation cannot be converted again
+  PASS  invoice cannot be converted to an order
+  PASS  storekeeper posts delivery order
+  PASS  delivery: 2 BAG x 300 = 600 PKT leave stock
+  PASS  delivery: cost of goods = 600 x average cost
+  PASS  delivery: credit stock same amount
+  PASS  delivery: no customer posting
+  PASS  invoice from delivery: customer debited 240.00
+  PASS  invoice from delivery: no second cost/stock entry
+  PASS  invoice from delivery: stock unchanged
+  PASS  invoice: sales credited 240.00
+  PASS  invoice shows outstanding 240.00 and no conversions
+  PASS  cancel delivery order refused while invoice exists
+  PASS  quotation -> invoice also allowed directly
+
+5. Invoices, cash sales, credit & debit notes
+  PASS  direct invoice with 2 lines and a discount
+  PASS  invoice total = 10x3 - 2 + 120 = 148.00
+  PASS  customer balance +148.00
+  PASS  direct invoice takes stock out (10 units)
+  PASS  direct invoice posts cost of goods
+  PASS  invoice ledger balances
+  PASS  invoice lines record their unit cost (owner view)
+  PASS  counter sales does not see line cost
+  PASS  walk-in cash sale (no customer)
+  PASS  cash sale debits cash 20.00
+  PASS  credit note posts
+  PASS  credit note reduces customer balance by 6.00
+  PASS  credit note debits sales returns
+  PASS  credit note returns 2 units to stock at average cost
+  PASS  debit note for a delivery charge
+  PASS  invoice without customer refused
+  PASS  invoice with no lines refused
+
+6. Receipts & payment matching
+  PASS  receipt matched to a chosen invoice
+  PASS  receipt debits bank 100 and credits customer 100
+  PASS  invoice outstanding drops to 48.00
+  PASS  cannot match more than the receipt amount
+  PASS  cannot match more than the invoice still owes
+  PASS  cannot match to another customer's invoice
+  PASS  cannot match a receipt to a receipt
+  PASS  invoice fully paid after second match
+  PASS  receipt shows 452.00 still unmatched
+  PASS  cannot cancel a receipt that is matched
+  PASS  unmatch works
+  PASS  invoice owes 48.00 again after unmatch
+  PASS  auto-match pays the oldest invoice first (30 then 10)
+  PASS  open items lists only the part-paid invoice
+  PASS  credit note auto-matches to the open invoice
+  PASS  customer balance = what invoices still owe
+
+7. Purchasing & supplier payments
+  PASS  purchase order posts nothing
+  PASS  goods received: +100 in stock
+  PASS  goods received: average cost recalculated
+  PASS  goods received: owed to supplier sits in GRNI (200 credit)
+  PASS  purchase invoice from GR clears GRNI
+  PASS  purchase invoice from GR does not add stock again
+  PASS  supplier owed 200 more
+  PASS  non-stock purchase invoice to an expense account
+  PASS  supplier payment matched to all bills
+  PASS  purchase invoice shows paid
+  PASS  storekeeper cannot post purchase invoices
+
+8. Journals, transfers & stock adjustments
+  PASS  balanced journal posts
+  PASS  unbalanced journal refused with a clear message
+  PASS  empty journal refused
+  PASS  bank -> cash transfer
+  PASS  transfer without destination refused
+  PASS  stock adjustment out: -3 units, cost to adjustments
+  PASS  stock adjustment in at current average (average unchanged)
+
+9. Drafts, editing & cancelling
+  PASS  draft invoice saved without posting
+  PASS  draft can be edited
+  PASS  posting the draft moves stock
+  PASS  posted invoice cannot be edited
+  PASS  cannot post twice
+  PASS  cancel posted invoice
+  PASS  cancel restores stock exactly
+  PASS  cancel removes its ledger entries
+  PASS  cannot cancel twice
+  PASS  cannot post a cancelled document
+  PASS  history records create, edit, post and cancel
+  PASS  order closes when invoiced
+  PASS  order re-opens when its invoice is cancelled
+  PASS  document numbers are unique and sequential
+
+10. Period lock
+  PASS  owner locks up to yesterday
+  PASS  posting into the locked period refused
+  PASS  cancelling a locked document refused
+  PASS  posting today still works
+  PASS  quotations are not blocked by the lock
+  PASS  other company is not locked
+  PASS  unlock lets the cancel through
+
+11. Field orders & approval
+  PASS  salesperson submits an order
+  PASS  empty order refused
+  PASS  zero-quantity order refused
+  PASS  salesperson sees their own orders
+  PASS  another salesperson can't see it in their list
+  PASS  another salesperson can't open it
+  PASS  submitting posts nothing and moves no stock
+  PASS  salesperson cannot approve
+  PASS  counter sales cannot approve
+  PASS  counter sales can see the inbox
+  PASS  admin edits the order
+  PASS  original quantity and price are kept for comparison
+  PASS  line added by admin is marked as added
+  PASS  total recalculated 5x115 + 2x3 = 581
+  PASS  bookkeeper approves
+  PASS  approval creates a confirmed sales order with the edited lines
+  PASS  approval moves no stock (sales order only)
+  PASS  cannot approve twice
+  PASS  cannot edit after approval
+  PASS  salesperson sees Approved with the sales order number
+  PASS  history: submit, edit, approve
+  PASS  list flags it as edited
+  PASS  reject without a reason refused
+  PASS  reject with a reason
+  PASS  salesperson sees Rejected and the reason
+  PASS  rejected order cannot then be approved
+  PASS  request detail shows customer balance and credit limit
+  PASS  dashboard counts waiting orders
+
+14. Company separation
+  PASS  Mustawa document can't be opened under Rockwin
+  PASS  Mustawa document can't be cancelled under Rockwin
+  PASS  Rockwin item list has no Mustawa items
+  PASS  document numbers run per company
+  PASS  customer from other company can't be opened
+
+16. Input validation
+  PASS  bad date rejected (422)
+  PASS  missing body field rejected (422)
+  PASS  unknown document -> 404
+  PASS  unknown item -> 404
+  PASS  negative price is refused
+  PASS  negative quantity on an invoice is refused
+  PASS  negative receipt amount is refused
+  PASS  zero receipt is refused
+  PASS  can't invoice another company's customer
+  PASS  can't sell another company's item
+  PASS  unknown document type refused
+
+12. Reports & book integrity
+  PASS  ROCKWIN: trial balance debits = credits
+  PASS  ROCKWIN: balance sheet balances
+  PASS  ROCKWIN: stock value = stock account
+  PASS  MUSTAWA: trial balance debits = credits
+  PASS  MUSTAWA: balance sheet balances
+  PASS  MUSTAWA: stock value = stock account
+  PASS  combined: trial balance, balance sheet and stock all agree
+  PASS  ROCKWIN: P&L net profit = balance sheet current-year profit
+  PASS  ROCKWIN: debtor ageing total = customer accounts
+  PASS  ROCKWIN: ageing buckets add up to totals
+  PASS  ROCKWIN: creditor ageing runs
+  PASS  ROCKWIN: sales by item has profit = sales - cost
+  PASS  MUSTAWA: P&L net profit = balance sheet current-year profit
+  PASS  MUSTAWA: debtor ageing total = customer accounts
+  PASS  MUSTAWA: ageing buckets add up to totals
+  PASS  MUSTAWA: creditor ageing runs
+  PASS  MUSTAWA: sales by item has profit = sales - cost
+  PASS  combined view recognises the sister company as a customer
+  PASS  combined gross profit = sum of companies minus inter-company margin
+  PASS  inter-company sales were eliminated
+  PASS  report dashboard loads (1)
+  PASS  report dashboard loads (2)
+  PASS  report dashboard loads (combined)
+  PASS  report trial-balance loads (1)
+  PASS  report trial-balance loads (2)
+  PASS  report trial-balance loads (combined)
+  PASS  report profit-loss loads (1)
+  PASS  report profit-loss loads (2)
+  PASS  report profit-loss loads (combined)
+  PASS  report balance-sheet loads (1)
+  PASS  report balance-sheet loads (2)
+  PASS  report balance-sheet loads (combined)
+  PASS  report ageing loads (1)
+  PASS  report ageing loads (2)
+  PASS  report ageing loads (combined)
+  PASS  report ageing?party=supplier loads (1)
+  PASS  report ageing?party=supplier loads (2)
+  PASS  report ageing?party=supplier loads (combined)
+  PASS  report sales-by-item loads (1)
+  PASS  report sales-by-item loads (2)
+  PASS  report sales-by-item loads (combined)
+  PASS  report sales-by-customer loads (1)
+  PASS  report sales-by-customer loads (2)
+  PASS  report sales-by-customer loads (combined)
+  PASS  report stock-value loads (1)
+  PASS  report stock-value loads (2)
+  PASS  report stock-value loads (combined)
+  PASS  report low-stock loads (1)
+  PASS  report low-stock loads (2)
+  PASS  report low-stock loads (combined)
+  PASS  unknown report -> 404
+  PASS  every document list loads with every filter
+  PASS  account ledger running balance is consistent
+
+13. Bank reconciliation & settings
+  PASS  tick entries as cleared
+  PASS  cleared date saved
+  PASS  un-clear works
+  PASS  change currency symbol
+
+18. Search by code, quick payment, payment tracking, statements
+  PASS  customer search: exact code is the first result
+  PASS  customer search: codes starting with the text come before name matches
+  PASS  item search: exact code first
+  PASS  item search: a pack barcode finds its item first
+  PASS  supplier search by code
+  PASS  payment defaults load for an invoice
+  PASS  defaults: customer is the invoice customer
+  PASS  defaults: amount = what the invoice still owes (100.00)
+  PASS  defaults: description "Payment for <invoice no>"
+  PASS  defaults: Bank when the customer never paid before
+  PASS  defaults: other unpaid invoices listed
+  PASS  payments refused against a quotation
+  PASS  payments refused against a draft invoice
+  PASS  quick payment posts
+  PASS  chosen invoice fully paid
+  PASS  remainder went to the older invoice
+  PASS  next time: defaults to the account the customer last paid into (Cash)
+  PASS  paid invoice: payment defaults still load (0 owed)
+  PASS  store cannot get payment defaults
+  PASS  invoice payment history shows receipt no., method and reference
+  PASS  receipt shows the invoices it settles
+  PASS  receipts list: search by invoice number finds the receipt
+  PASS  receipts list: "for invoice(s)" column data
+  PASS  invoices list: search by receipt number finds both invoices
+  PASS  invoices list: "paid by" column data
+  PASS  receipt with extra money shows 10.00 on account
+  PASS  search by customer code works in lists
+  PASS  customer statement loads (counter sales allowed)
+  PASS  statement closing = customer ledger balance (-10.00 credit)
+  PASS  statement has 2 invoices and 2 receipts in date order
+  PASS  statement shows what each receipt was matched with
+  PASS  statement running balance adds up
+  PASS  statement from today brings yesterday forward as opening balance
+  PASS  statement for another company customer returns nothing
+  PASS  supplier statement needs accounting rights
+  PASS  supplier statement closing = what we owe
+
+20. Copy Rockwin into Mustawa
+  PASS  copy picks up new Rockwin records, but no stock twice
+  PASS  every Rockwin item exists in Mustawa
+  PASS  every Rockwin customer exists in Mustawa
+  PASS  every Rockwin supplier exists in Mustawa
+  PASS  stock came in on one transfer document
+  PASS  transfer debits Stock and credits Due to Rockwin by the same amount
+  PASS  pack sizes copied (A1013 BAG)
+  PASS  copied customer has its own Mustawa account (balance not copied)
+  PASS  running the copy again adds nothing
+  PASS  only the owner can copy
+  PASS  Rockwin is unchanged (still has its items)
+
+19. Separate pages per role & POS till
+  PASS  till1 can sign in to /pos
+  PASS  till1 cannot sign in to /admin
+  PASS  till1 cannot sign in to /sales
+  PASS  ali can sign in to /sales
+  PASS  ali cannot sign in to /admin
+  PASS  ali cannot sign in to /pos
+  PASS  counter can sign in to /admin
+  PASS  counter can sign in to /pos
+  PASS  counter cannot sign in to /sales
+  PASS  store can sign in to /admin
+  PASS  store cannot sign in to /pos
+  PASS  books can sign in to /admin
+  PASS  books cannot sign in to /pos
+  PASS  owner can sign in to /admin
+  PASS  owner can sign in to /sales
+  PASS  owner can sign in to /pos
+  PASS  wrong page says which page to use
+  PASS  page / is served
+  PASS  page /admin is served
+  PASS  page /admin/docs/IV is served
+  PASS  page /sales is served
+  PASS  page /sales/order is served
+  PASS  page /pos is served
+  PASS  page /pos/ is served
+  PASS  till is set to Mustawa
+  PASS  Rockwin item A1013 is available in Mustawa
+  PASS  till refuses Rockwin
+  PASS  counter closed at start
+  PASS  payment types as in SQL-POS (Cash, Credit Card, DuitNow, BIBD Online, Baiduri Online)
+  PASS  selling with the counter closed is refused
+  PASS  negative opening balance refused
+  PASS  open counter with B$100 and save it as default
+  PASS  default float remembered
+  PASS  cannot open the counter twice
+  PASS  cashier cannot see cost
+  PASS  cashier cannot open invoices or reports
+  PASS  cash bill at the till
+  PASS  till uses item-file prices (3 PKT x 0.40 + 1 BAG x 120 = 121.20)
+  PASS  change = 200 - 121.20 = 78.80
+  PASS  receipt has lines, payments, cashier and counter session
+  PASS  stock: 3 + 300 PKT out
+  PASS  cash goes to Cash in hand
+  PASS  split bill: cash 1 + card 2 + BIBD 1 = 4.00
+  PASS  each payment type posts to its own account
+  PASS  more than 3 payment types refused
+  PASS  payments that do not add up are refused
+  PASS  short cash refused
+  PASS  empty bill refused
+  PASS  cashier cannot give discounts
+  PASS  cashier cannot change price
+  PASS  Rockwin's own item refused at the Mustawa till
+  PASS  supervisor: discount 0.50 + price change to 0.30 (4.00 - 0.50 + 0.30 = 3.80)
+  PASS  cash in needs a reason
+  PASS  cash in 20
+  PASS  cash out 5 as petty expense
+  PASS  cannot take out more than is in the drawer
+  PASS  expected cash = 100 + cash sales 122.20 + in 20 - out 5 = 237.20
+  PASS  summary per payment type
+  PASS  bills list only shows this cashier's bills
+  PASS  reprint receipt
+  PASS  cashier cannot void someone else's bill
+  PASS  cashier voids own bill
+  PASS  void returns stock and cash
+  PASS  void lowers expected cash (237.20 - 121.20 = 116.00)
+  PASS  voided receipt is marked cancelled
+  PASS  closing short without a note is refused
+  PASS  close counter with a note
+  PASS  closing report: expected 116, counted 115, short 1
+  PASS  closing report: cash in / out and per payment type
+  PASS  after closing, selling is refused
+  PASS  after closing, the counter can open again
+  PASS  balanced close needs no note
+  PASS  office sees counter sessions with their cash counts
+  PASS  cashier cannot see the counter report
+  PASS  field salesperson cannot use the till
+  PASS  item with no selling price cannot be sold
+  PASS  Mustawa books balance after till trading
+
+15. Re-import from the old systems
+  PASS  re-import Mustawa from Peachtree
+  PASS  re-import Rockwin from SQL Account
+  PASS  Rockwin suspense is the known 506,151.82
+  PASS  re-import keeps stock quantities exactly (no double counting)
+  PASS  ROCKWIN: books still balance after re-import
+  PASS  MUSTAWA: books still balance after re-import
+  PASS  MSB documents survive re-import
+
+17. Final integrity
+  PASS  ROCKWIN: books balance after the whole run
+  PASS  MUSTAWA: books balance after the whole run
+
+384/384 passed, 0 failed

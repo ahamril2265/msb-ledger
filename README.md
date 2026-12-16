@@ -1,0 +1,71 @@
+# MSB Ledger
+
+Sales, inventory and accounting for **Rockwin Sdn Bhd** and **Mustawa Sdn Bhd** in one web app.
+It follows **SQL Account's accounting logic**: every document posts its own balanced ledger entries, every customer and supplier owns a sub-account, and payments are matched to invoices. It adds what Peachtree did better: **cost of goods posted on every sale at weighted-average cost**, so profit is always current.
+The old systems stay as they are. MSB Ledger re-imports from them on demand (Settings → Re-import).
+
+## Run it
+
+**Every day (and after a restart):** one command starts the database, Firebird and the app, then opens the browser. Anything already running is left alone.
+```powershell
+powershell -ExecutionPolicy Bypass -File E:\MSB\msb-ledger\start.ps1
+```
+
+**First time only** (or to rebuild the data from scratch):
+```powershell
+pip install fastapi uvicorn "psycopg[binary]" pyjwt bcrypt firebird-driver
+cd E:\MSB\msb-ledger\backend; python setup_db.py --reset; python seed_demo.py; python copy_company.py ROCKWIN MUSTAWA
+cd E:\MSB\msb-ledger\frontend; npm install; npm run build
+```
+After any change to the web screens, run `npm run build` in `frontend` again.
+
+Open http://localhost:8040 and choose your page. Each page has its own address and sign-in, and only lets in its own roles (the owner can open all three). The sign-in pages don't show any logins. The demo logins below all use the password `demo123`. Change them before real use.
+
+| Page | Address | Logins | What it is |
+|---|---|---|---|
+| Office | http://localhost:8040/admin | owner, books, counter, store | Sales documents, stock, accounting, reports, order approvals |
+| Field sales | http://localhost:8040/sales | ali, siti (owner) | Phone screens: stock check, submit orders, track approval |
+| POS till | http://localhost:8040/pos | till1 (cashier), counter, owner | Till for **Mustawa** only, modelled on SQL-POS: home menu, open/close counter with cash count, bill grid + function keys, hold/resume, split payment (Cash, Credit Card, DuitNow, BIBD Online, Baiduri Online), cash in/out, receipts, void |
+
+| Login | Role | Sees |
+|---|---|---|
+| owner | Owner / admin | Everything; approves field orders; re-import |
+| books | Bookkeeper | Accounting, reports, approvals |
+| counter | Counter sales | Quotes, orders, invoices, cash sales, receipts (no costs); can give discounts at the till |
+| store | Storekeeper | Items, stock, goods received, adjustments, delivery orders |
+| ali, siti | Field salesperson | Stock check, submit orders, track approval (no costs) |
+| till1 | Cashier | The till only: ring up sales at list prices, void own sales from today (no costs, no discounts) |
+
+**Deploying online (Vercel + Neon):** see [DEPLOY.md](DEPLOY.md).
+
+## Settings (environment variables)
+| Variable | Default | What it is |
+|---|---|---|
+| `DATABASE_URL` | (not set) | PostgreSQL connection URL, e.g. Neon's. Used instead of `MSB_DSN` when set |
+| `MSB_DSN` | `host=localhost port=5434 dbname=msbledger user=msb` | The local PostgreSQL database |
+| `MSB_TIMEZONE` | `Asia/Brunei` | Timezone for business dates |
+| `MSB_SECRET` | a development key | Signs sign-in tokens. **Set your own for any real use.** |
+| `MSB_DEMO_PASSWORD` | `demo123` | Password given to the demo logins by `setup_db.py` |
+| `MSB_POS_COMPANY` | `MUSTAWA` | The company the POS till sells for |
+| `ROCKWIN_FDB` | `E:\MSB\_work\sqlacc_rockwin\ROCKWIN.FDB` | SQL Account database to import Rockwin from |
+| `MUSTAWA_PTB` | `E:\MSB\MUSTAWA SDN BHD _ 2024-060625.ptb` | Peachtree backup to import Mustawa from |
+| `MSB_FBCLIENT` | `E:\MSB\_work\firebird3\fbclient.dll` | Firebird client library (for the SQL Account import) |
+| `MSB_FB_USER` / `MSB_FB_PASSWORD` | `SYSDBA` / `masterkey` | Firebird login (Firebird's factory default) |
+
+The company data files and the database (`data/`) are not in git. A fresh clone needs the SQL Account and Peachtree files above to import from.
+
+## How it's built
+- `backend/engine.py`: the accounting engine. Posting rules per document, weighted-average costing (running stock value per item), payment matching, cancel/reverse, period lock.
+- `backend/importer.py`: re-import from SQL Account (Firebird) and Peachtree 2005 (`.ptb`, read with our own Btrieve reader in `backend/sources/btrieve.py`).
+- `backend/reports.py`: P&L, balance sheet, trial balance, ageing, sales by item/customer, stock value. Works per company or combined, with inter-company sales and their cost eliminated.
+- `backend/main.py`: the API and role permissions; it also serves the built frontend.
+- `frontend/`: React + Mantine screens, split into three pages by address: `/admin`, `/sales` (phone layout) and `/pos` (till).
+- Checks: `python test_engine.py` posts every document type in a rolled-back transaction and asserts the ledger balances, the stock value equals the stock account, locks hold, and so on.
+
+## Things to know
+- **Rockwin's opening balances** from SQL Account don't balance by **B$ 506,151.82** (old receivable invoices brought in without their sales, plus one-sided opening entries). That amount sits in *Opening Balance Suspense* for the accountant to review.
+- **Mustawa's Peachtree file** has customer-list balances (324k) that disagree with its customer ledger accounts (760k). MSB Ledger uses the ledger accounts, following SQL Account's rule that a customer's balance *is* their account.
+- Past transactions come in as **opening balances**, not every old document. Payments against them reduce the balance and show as "brought forward" in ageing.
+- **Rockwin's items, stock, customers and suppliers are copied into Mustawa** (`python copy_company.py ROCKWIN MUSTAWA`, or the owner's `/api/admin/copy/ROCKWIN/MUSTAWA`). Stock arrives at Rockwin's cost on one *Stock Transfer In* document, credited to *Due to Rockwin*. Same codes are merged. Safe to re-run. Rockwin itself is unchanged.
+- The till company is set by `MSB_POS_COMPANY` (default `MUSTAWA`).
+- Activity from Sep 2026 onward marked with the reference `DEMO` is generated demo data (`seed_demo.py`).

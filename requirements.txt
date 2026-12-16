@@ -1,0 +1,7 @@
+# Runtime dependencies for the Vercel Python function (backend/main.py).
+# The SQL Account importer also needs `firebird-driver`, but that only runs on the office PC (see DEPLOY.md).
+fastapi>=0.110
+pydantic>=2
+psycopg[binary]>=3.1
+pyjwt>=2.8
+bcrypt>=4

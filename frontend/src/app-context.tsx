@@ -1,0 +1,52 @@
+import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react'
+import { api, session, PORTAL, type Me, type Company } from './api'
+
+interface Ctx {
+  me: Me | null
+  company: Company | null          // null = combined view
+  companyId: string                // '' | id | 'ALL'
+  setCompanyId: (id: string) => void
+  can: (perm: string) => boolean
+  reload: () => Promise<void>
+  logout: () => void
+  money: (v: any, opts?: { sign?: boolean; symbol?: boolean }) => string
+}
+
+const AppCtx = createContext<Ctx>(null as any)
+export const useApp = () => useContext(AppCtx)
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [me, setMe] = useState<Me | null>(null)
+  const [companyId, setCid] = useState(session.company())
+  const reload = useCallback(async () => {
+    if (!session.token()) return setMe(null)
+    const m = await api<Me>('/me', { quiet: true }).catch(() => null)
+    setMe(m)
+    if (m && (!companyId || (companyId !== 'ALL' && !m.companies.find(c => String(c.id) === companyId)))) {
+      setCompanyId(String(m.companies[0].id))
+    }
+  }, [companyId])
+  useEffect(() => { reload() }, [])
+  const setCompanyId = (id: string) => { session.setCompany(id); setCid(id) }
+  const company = me?.companies.find(c => String(c.id) === companyId) || null
+  const can = (perm: string) => !!me && (me.permissions.includes('*') || me.permissions.includes(perm))
+  const symbol = company?.currency_symbol ?? me?.companies[0]?.currency_symbol ?? ''
+  const money = (v: any, o: { sign?: boolean; symbol?: boolean } = {}) => {
+    const n = Number(v || 0)
+    const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    return `${n < 0 ? '−' : o.sign && n > 0 ? '+' : ''}${o.symbol === false ? '' : symbol + ' '}${s}`
+  }
+  const logout = () => { session.setToken(null); setMe(null); window.location.href = `/${PORTAL ?? 'admin'}/login` }
+  return <AppCtx.Provider value={{ me, company, companyId, setCompanyId, can, reload, logout, money }}>{children}</AppCtx.Provider>
+}
+
+export const DOC_NAMES: Record<string, string> = {
+  QT: 'Quotation', SO: 'Sales Order', DO: 'Delivery Order', IV: 'Invoice', CS: 'Cash Sale', CN: 'Credit Note', DN: 'Debit Note',
+  PO: 'Purchase Order', GR: 'Goods Received', PI: 'Purchase Invoice', OR: 'Customer Receipt', PV: 'Supplier Payment',
+  JE: 'Journal Entry', TR: 'Bank Transfer', AJ: 'Stock Adjustment', OB: 'Opening Balance', TI: 'Stock Transfer In',
+}
+export const CUSTOMER_DOCS = ['QT', 'SO', 'DO', 'IV', 'CS', 'CN', 'DN', 'OR']
+export const SUPPLIER_DOCS = ['PO', 'GR', 'PI', 'PV']
+export const qty = (v: any) => Number(v || 0).toLocaleString('en-US', { maximumFractionDigits: 2 })
+export const today = () => new Date().toISOString().slice(0, 10)
+export const fmtDate = (d: any) => d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : ''

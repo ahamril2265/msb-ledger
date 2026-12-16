@@ -1,0 +1,24 @@
+# Live PostgreSQL database: holds the companies' real customers, balances and transactions. Never commit.
+data/
+
+# Dependencies and build output (recreated by npm install / npm run build)
+frontend/node_modules/
+frontend/dist/
+
+# Python caches
+__pycache__/
+*.pyc
+
+# Local settings and secrets
+.env
+.env.*
+*.log
+
+# Editor / OS clutter
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
+
+# Vercel CLI link folder
+.vercel/

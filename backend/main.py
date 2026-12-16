@@ -1,0 +1,1022 @@
+"""MSB Ledger API.  Run:  uvicorn main:app --port 8040"""
+import datetime, os
+from decimal import Decimal
+from typing import Optional
+import bcrypt, jwt
+from fastapi import FastAPI, Depends, Header, HTTPException, Request
+from fastapi.responses import JSONResponse, FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+from db import tx, one, all_, D, r2, Rule
+import engine, importer, reports
+
+SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-change-me')
+if os.environ.get('VERCEL') and 'MSB_SECRET' not in os.environ:
+    # never run a public deployment with the development signing key
+    raise RuntimeError('Set the MSB_SECRET environment variable in Vercel (a long random string).')
+app = FastAPI(title='MSB Ledger')
+
+ROLES = {
+    'admin': {'*'},
+    'bookkeeper': {'*'},
+    'sales': {'sales', 'customers', 'stock_view', 'receipts', 'reports_sales'},
+    'store': {'stock', 'stock_view', 'purchases', 'delivery', 'reports_stock'},
+    'field_sales': {'requests', 'stock_view', 'customers_view'},
+    'cashier': {'pos', 'stock_view', 'customers_view'},
+}
+SEES_COST = {'admin', 'bookkeeper', 'store'}
+POS_COMPANY = os.environ.get('MSB_POS_COMPANY', 'MUSTAWA')   # the till runs for this company only
+DOC_PERM = {'QT': 'sales', 'SO': 'sales', 'DO': 'delivery', 'IV': 'sales', 'CS': 'sales', 'CN': 'sales', 'DN': 'sales',
+            'OR': 'receipts', 'PO': 'purchases', 'GR': 'purchases', 'PI': 'accounting', 'PV': 'accounting', 'JE': 'accounting',
+            'TR': 'accounting', 'AJ': 'stock', 'OB': 'accounting', 'TI': 'accounting'}
+CONVERT = {'QT': ['SO', 'IV'], 'SO': ['DO', 'IV'], 'DO': ['IV'], 'PO': ['GR', 'PI'], 'GR': ['PI']}
+
+
+@app.exception_handler(Rule)
+async def rule_error(_, e: Rule):
+    return JSONResponse({'detail': str(e)}, status_code=400)
+
+
+# ---------------- auth & context ----------------
+class Ctx:
+    def __init__(self, user, company_id):
+        self.user, self.cid = user, company_id
+        self.role = user['role']
+
+    def can(self, perm):
+        p = ROLES[self.role]
+        return '*' in p or perm in p
+
+    def need(self, perm):
+        if not self.can(perm):
+            raise HTTPException(403, "You don't have permission for this.")
+
+
+def ctx(authorization: str = Header(''), x_company: Optional[str] = Header(None)) -> Ctx:
+    try:
+        uid = jwt.decode(authorization.removeprefix('Bearer '), SECRET, algorithms=['HS256'])['uid']
+    except Exception:
+        raise HTTPException(401, 'Please sign in.')
+    with tx() as cur:
+        u = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s AND active", uid)
+        if not u: raise HTTPException(401, 'Please sign in.')
+        cid = None
+        if x_company and x_company != 'ALL':
+            c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
+            cid = c and c['id']
+    return Ctx(u, cid)
+
+
+def company(c: Ctx = Depends(ctx)) -> Ctx:
+    if not c.cid: raise HTTPException(400, 'Choose a company first.')
+    return c
+
+
+class Login(BaseModel):
+    username: str
+    password: str
+    portal: Optional[str] = None
+
+
+# each portal (separate page) only lets in its own roles; the owner can open all of them
+PORTALS = {
+    'admin': {'admin', 'bookkeeper', 'sales', 'store'},
+    'sales': {'field_sales', 'admin'},
+    'pos': {'cashier', 'sales', 'admin'},
+}
+PORTAL_NAME = {'admin': 'Office', 'sales': 'Field sales', 'pos': 'POS till'}
+
+
+@app.post('/api/login')
+def login(b: Login):
+    with tx() as cur:
+        u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", b.username.strip().lower())
+    if not u or not bcrypt.checkpw(b.password.encode(), u['password_hash'].encode()):
+        raise HTTPException(401, 'Wrong username or password.')
+    if b.portal and u['role'] not in PORTALS.get(b.portal, set()):
+        home = next((p for p, roles in PORTALS.items() if u['role'] in roles), 'admin')
+        raise HTTPException(403, f"This login is for the {PORTAL_NAME[home]} page (/{home}), not {PORTAL_NAME.get(b.portal, b.portal)}.")
+    token = jwt.encode({'uid': u['id'], 'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
+    return {'token': token, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+
+
+@app.get('/api/me')
+def me(c: Ctx = Depends(ctx)):
+    with tx() as cur:
+        comps = all_(cur, "SELECT id, code, name, currency_symbol, locked_until, source_system, imported_at FROM company ORDER BY id")
+    pos = next((x['id'] for x in comps if x['code'] == POS_COMPANY), None)
+    return {'user': c.user, 'permissions': sorted(ROLES[c.role]), 'sees_cost': c.role in SEES_COST, 'companies': comps, 'pos_company_id': pos}
+
+
+# ---------------- master data ----------------
+def _bal_sql(alias='x'):
+    return f"(SELECT coalesce(sum(debit-credit),0) FROM gl_entry g WHERE g.account_id={alias}.account_id)"
+
+
+@app.get('/api/customers')
+def customers(q: str = '', c: Ctx = Depends(company)):
+    if not (c.can('customers') or c.can('customers_view') or c.can('sales')): c.need('customers')
+    with tx() as cur:
+        return all_(cur, f"""SELECT x.id, x.code, x.name, x.city, x.phone, x.area, x.agent, x.credit_limit, x.credit_term_days,
+                    {_bal_sql()} AS balance FROM customer x WHERE x.company_id=%s AND x.active
+                    AND (x.code ILIKE %s OR x.name ILIKE %s) ORDER BY (upper(x.code)=upper(%s)) DESC, (x.code ILIKE %s) DESC, x.name LIMIT 300""", c.cid, f'%{q}%', f'%{q}%', q, f'{q}%')
+
+
+@app.get('/api/customers/{cust_id}')
+def customer(cust_id: int, c: Ctx = Depends(company)):
+    with tx() as cur:
+        x = one(cur, f"SELECT x.*, {_bal_sql()} AS balance FROM customer x WHERE id=%s AND company_id=%s", cust_id, c.cid)
+        if not x: raise HTTPException(404)
+        x['open_documents'] = reports.open_items(cur, c.cid, 'customer', cust_id)
+        x['overdue'] = sum((d['outstanding'] for d in x['open_documents'] if d['days'] > (x['credit_term_days'] or 30)), Decimal(0))
+        return x
+
+
+class Party(BaseModel):
+    code: str
+    name: str
+    address: Optional[str] = None
+    city: Optional[str] = None
+    phone: Optional[str] = None
+    area: Optional[str] = None
+    agent: Optional[str] = None
+    credit_limit: float = 0
+    credit_term_days: int = 30
+
+
+@app.post('/api/customers')
+def add_customer(b: Party, c: Ctx = Depends(company)):
+    c.need('customers')
+    with tx() as cur:
+        im = importer.Importer(cur, one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'])
+        im.acc = {}
+        im.customer(b.code.upper(), b.name, 'C-' + b.code.upper(), address=b.address, city=b.city, phone=b.phone, area=b.area,
+                    agent=b.agent, credit_limit=b.credit_limit, terms=b.credit_term_days)
+        return one(cur, "SELECT id FROM customer WHERE company_id=%s AND code=%s", c.cid, b.code.upper())
+
+
+@app.get('/api/suppliers')
+def suppliers(q: str = '', c: Ctx = Depends(company)):
+    c.need('purchases')
+    with tx() as cur:
+        return all_(cur, f"""SELECT x.id, x.code, x.name, x.phone, {_bal_sql()} AS balance FROM supplier x
+                    WHERE x.company_id=%s AND (x.code ILIKE %s OR x.name ILIKE %s) ORDER BY (upper(x.code)=upper(%s)) DESC, (x.code ILIKE %s) DESC, x.name""", c.cid, f'%{q}%', f'%{q}%', q, f'{q}%')
+
+
+@app.post('/api/suppliers')
+def add_supplier(b: Party, c: Ctx = Depends(company)):
+    c.need('purchases')
+    with tx() as cur:
+        im = importer.Importer(cur, one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'])
+        im.supplier(b.code.upper(), b.name, 'S-' + b.code.upper(), address=b.address, phone=b.phone)
+        return one(cur, "SELECT id FROM supplier WHERE company_id=%s AND code=%s", c.cid, b.code.upper())
+
+
+def _item_out(c, r):
+    if c.role not in SEES_COST:
+        r.pop('avg_cost', None); r.pop('stock_value', None)
+    return r
+
+
+@app.get('/api/items')
+def items(q: str = '', low: bool = False, c: Ctx = Depends(company)):
+    c.need('stock_view')
+    with tx() as cur:
+        rows = all_(cur, f"""SELECT i.id, i.code, i.description, i.item_group, i.base_uom, i.sell_price, i.barcode, i.reorder_level,
+                i.qty_on_hand, i.avg_cost, i.stock_value, i.stock_control,
+                (SELECT json_agg(json_build_object('uom',u.uom,'rate',u.rate,'price',u.price,'barcode',u.barcode) ORDER BY u.rate)
+                   FROM item_uom u WHERE u.item_id=i.id) uoms
+                FROM item i WHERE i.company_id=%s AND i.active
+                AND (i.code ILIKE %s OR i.description ILIKE %s OR i.barcode=%s
+                     OR EXISTS (SELECT 1 FROM item_uom u WHERE u.item_id=i.id AND u.barcode=%s))
+                {"AND i.stock_control AND i.qty_on_hand <= i.reorder_level AND i.reorder_level > 0" if low else ""}
+                ORDER BY (upper(i.code)=upper(%s) OR i.barcode=%s OR EXISTS (SELECT 1 FROM item_uom u WHERE u.item_id=i.id AND u.barcode=%s)) DESC,
+                         (i.code ILIKE %s) DESC, i.code LIMIT 500""", c.cid, f'%{q}%', f'%{q}%', q, q, q, q, q, f'{q}%')
+    return [_item_out(c, r) for r in rows]
+
+
+@app.get('/api/items/barcode/{code}')
+def by_barcode(code: str, c: Ctx = Depends(company)):
+    c.need('stock_view')
+    with tx() as cur:
+        r = one(cur, """SELECT i.id, coalesce(u.uom, i.base_uom) uom, coalesce(u.rate,1) rate FROM item i
+                        LEFT JOIN item_uom u ON u.item_id=i.id AND u.barcode=%s
+                        WHERE i.company_id=%s AND (u.barcode=%s OR i.barcode=%s OR i.code=%s) LIMIT 1""", code, c.cid, code, code, code)
+    if not r: raise HTTPException(404, 'No item with that barcode.')
+    return r
+
+
+@app.get('/api/items/{item_id}')
+def item(item_id: int, c: Ctx = Depends(company)):
+    c.need('stock_view')
+    with tx() as cur:
+        i = one(cur, "SELECT * FROM item WHERE id=%s AND company_id=%s", item_id, c.cid)
+        if not i: raise HTTPException(404)
+        i['uoms'] = all_(cur, "SELECT uom, rate, price, barcode FROM item_uom WHERE item_id=%s ORDER BY rate", item_id)
+        if c.role in SEES_COST:
+            i['moves'] = all_(cur, """SELECT m.move_date, d.doc_type, d.doc_no, d.id document_id, m.qty, m.unit_cost, m.value, m.qty_after, m.avg_cost_after
+                                      FROM stock_move m JOIN document d ON d.id=m.document_id WHERE m.item_id=%s ORDER BY m.id DESC LIMIT 200""", item_id)
+    return _item_out(c, i)
+
+
+class ItemIn(BaseModel):
+    code: str
+    description: str
+    item_group: Optional[str] = None
+    base_uom: str = 'UNIT'
+    sell_price: float = 0
+    barcode: Optional[str] = None
+    reorder_level: float = 0
+    uoms: list[dict] = []
+
+
+@app.post('/api/items')
+def save_item(b: ItemIn, c: Ctx = Depends(company)):
+    c.need('stock')
+    with tx() as cur:
+        im = importer.Importer(cur, one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'])
+        uoms = [(b.base_uom, 1, b.sell_price, b.barcode)] + [(u['uom'], u['rate'], u.get('price') or 0, u.get('barcode')) for u in b.uoms if u.get('uom') and D(u.get('rate')) != 1]
+        iid = im.item(b.code.upper(), b.description, b.item_group, uoms, b.barcode, b.reorder_level)
+        cur.execute("UPDATE item SET reorder_level=%s WHERE id=%s", (b.reorder_level, iid))
+        return {'id': iid}
+
+
+@app.get('/api/accounts')
+def accounts(c: Ctx = Depends(company)):
+    with tx() as cur:
+        return all_(cur, """SELECT a.id, a.code, a.name, a.type, a.special, a.parent_id,
+                    (SELECT coalesce(sum(debit-credit),0) FROM gl_entry g WHERE g.account_id=a.id) balance
+                    FROM account a WHERE a.company_id=%s AND coalesce(a.special,'') NOT IN ('CUSTOMER','SUPPLIER') ORDER BY a.code""", c.cid)
+
+
+@app.get('/api/accounts/{acc_id}/ledger')
+def ledger(acc_id: int, c: Ctx = Depends(company)):
+    c.need('accounting')
+    with tx() as cur:
+        return all_(cur, """SELECT g.id, g.entry_date, d.doc_type, d.doc_no, d.id document_id, g.description, g.debit, g.credit, g.cleared_on,
+                    sum(g.debit-g.credit) OVER (ORDER BY g.entry_date, g.id) running
+                    FROM gl_entry g JOIN document d ON d.id=g.document_id WHERE g.account_id=%s AND g.company_id=%s
+                    ORDER BY g.entry_date DESC, g.id DESC LIMIT 1000""", acc_id, c.cid)
+
+
+# ---------------- documents ----------------
+class Line(BaseModel):
+    item_id: Optional[int] = None
+    description: Optional[str] = None
+    qty: float = 0
+    uom: Optional[str] = None
+    uom_rate: float = 1
+    unit_price: float = 0
+    discount: float = 0
+    account_id: Optional[int] = None
+    debit: float = 0
+    credit: float = 0
+
+
+class DocIn(BaseModel):
+    doc_type: str
+    doc_date: datetime.date
+    customer_id: Optional[int] = None
+    supplier_id: Optional[int] = None
+    bank_account_id: Optional[int] = None
+    to_account_id: Optional[int] = None
+    description: Optional[str] = None
+    reference: Optional[str] = None
+    total: float = 0
+    source_doc_id: Optional[int] = None
+    lines: list[Line] = []
+    post: bool = False
+    allocations: list[dict] = []   # [{to_doc_id, amount}] for OR/PV/CN
+    auto_match: bool = False
+
+
+def _validate(cur, cid, b):
+    """Reject impossible input before anything is written."""
+    t = b.doc_type
+    if t not in DOC_PERM or t == 'OB': raise Rule(f'Unknown document type {t}.')
+    owned = lambda table, i: i is None or one(cur, f"SELECT 1 FROM {table} WHERE id=%s AND company_id=%s", i, cid)
+    if not owned('customer', b.customer_id): raise Rule('That customer belongs to another company.')
+    if not owned('supplier', b.supplier_id): raise Rule('That supplier belongs to another company.')
+    for a in (b.bank_account_id, b.to_account_id):
+        if not owned('account', a): raise Rule('That account belongs to another company.')
+    if t == 'TR' and b.bank_account_id and b.bank_account_id == b.to_account_id: raise Rule('Choose two different accounts.')
+    if t in ('OR', 'PV', 'TR') and b.post and D(b.total) <= 0: raise Rule('Enter an amount greater than zero.')
+    for i, l in enumerate(b.lines, 1):
+        if not owned('item', l.item_id) or not owned('account', l.account_id): raise Rule(f'Line {i}: item or account belongs to another company.')
+        if D(l.unit_price) < 0 or D(l.discount) < 0 or D(l.debit) < 0 or D(l.credit) < 0: raise Rule(f'Line {i}: amounts cannot be negative.')
+        if D(l.uom_rate) <= 0: raise Rule(f'Line {i}: unit conversion must be greater than zero.')
+        if t == 'AJ':
+            if D(l.qty) == 0: raise Rule(f'Line {i}: enter a quantity to add or remove.')
+        elif t not in ('JE',) and (l.item_id or l.description or l.account_id) and D(l.qty) <= 0:
+            raise Rule(f'Line {i}: quantity must be greater than zero. Use a credit note for returns.')
+        if D(l.discount) > D(l.qty) * D(l.unit_price) and t != 'AJ': raise Rule(f'Line {i}: discount is more than the line amount.')
+    if b.source_doc_id and not owned('document', b.source_doc_id): raise Rule('Source document belongs to another company.')
+
+
+def _write_lines(cur, doc_id, lines):
+    cur.execute("DELETE FROM document_line WHERE document_id=%s", (doc_id,))
+    total = Decimal(0)
+    for i, l in enumerate(lines):
+        amount = r2(D(l.qty) * D(l.unit_price) - D(l.discount))
+        total += amount
+        desc = l.description
+        if not desc and l.item_id:
+            desc = one(cur, "SELECT description FROM item WHERE id=%s", l.item_id)['description']
+        cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount,account_id,debit,credit)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                    (doc_id, i + 1, l.item_id, desc, l.qty, l.uom, l.uom_rate or 1, l.unit_price, l.discount, amount, l.account_id, l.debit, l.credit))
+    return r2(total)
+
+
+def _finish(cur, c, doc_id, b):
+    t = b.doc_type
+    if t in ('OR', 'PV', 'TR'):
+        cur.execute("UPDATE document SET total=%s WHERE id=%s", (r2(b.total), doc_id))
+    if b.post:
+        engine.post(cur, doc_id, c.user['id'])
+        for a in b.allocations:
+            if D(a.get('amount')) > 0: engine.allocate(cur, doc_id, a['to_doc_id'], a['amount'], c.user['id'])
+        if b.auto_match and t in ('OR', 'PV', 'CN'): engine.auto_allocate(cur, doc_id, c.user['id'])
+
+
+@app.post('/api/documents')
+def create_doc(b: DocIn, c: Ctx = Depends(company)):
+    c.need(DOC_PERM.get(b.doc_type, 'accounting'))
+    with tx() as cur:
+        _validate(cur, c.cid, b)
+        no = engine.next_no(cur, c.cid, b.doc_type)
+        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,supplier_id,bank_account_id,to_account_id,
+                        description,reference,source_doc_id,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                c.cid, b.doc_type, no, b.doc_date, b.customer_id, b.supplier_id, b.bank_account_id, b.to_account_id,
+                b.description, b.reference, b.source_doc_id, c.user['id'])
+        total = _write_lines(cur, d['id'], b.lines)
+        cur.execute("UPDATE document SET total=%s WHERE id=%s", (total, d['id']))
+        engine.audit(cur, c.cid, c.user['id'], 'document', d['id'], 'create', {'doc_no': no})
+        _finish(cur, c, d['id'], b)
+        return {'id': d['id'], 'doc_no': no}
+
+
+@app.put('/api/documents/{doc_id}')
+def update_doc(doc_id: int, b: DocIn, c: Ctx = Depends(company)):
+    c.need(DOC_PERM.get(b.doc_type, 'accounting'))
+    with tx() as cur:
+        d = one(cur, "SELECT * FROM document WHERE id=%s AND company_id=%s FOR UPDATE", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        if d['status'] != 'draft': raise Rule('Only drafts can be edited. Cancel and re-enter a posted document.')
+        if b.doc_type != d['doc_type']: raise Rule("A document's type can't be changed.")
+        _validate(cur, c.cid, b)
+        cur.execute("""UPDATE document SET doc_date=%s, customer_id=%s, supplier_id=%s, bank_account_id=%s, to_account_id=%s,
+                       description=%s, reference=%s WHERE id=%s""", (b.doc_date, b.customer_id, b.supplier_id, b.bank_account_id,
+                       b.to_account_id, b.description, b.reference, doc_id))
+        total = _write_lines(cur, doc_id, b.lines)
+        cur.execute("UPDATE document SET total=%s WHERE id=%s", (total, doc_id))
+        engine.audit(cur, c.cid, c.user['id'], 'document', doc_id, 'edit', {'doc_no': d['doc_no']})
+        _finish(cur, c, doc_id, b)
+        return {'id': doc_id, 'doc_no': d['doc_no']}
+
+
+@app.get('/api/documents')
+def list_docs(type: str, q: str = '', status: str = '', open_only: bool = False, party_id: Optional[int] = None, c: Ctx = Depends(company)):
+    types = type.split(',')
+    for t in types: c.need(DOC_PERM.get(t, 'accounting'))
+    with tx() as cur:
+        rows = all_(cur, f"""SELECT d.id, d.doc_type, d.doc_no, d.doc_date, d.status, d.total, d.closed, d.reference, d.description,
+                coalesce(cu.name, s.name) party, coalesce(cu.code, s.code) party_code, d.source_doc_id,
+                (SELECT doc_no FROM document x WHERE x.id=d.source_doc_id) source_no,
+                d.total - (SELECT coalesce(sum(amount),0) FROM allocation a WHERE a.to_doc_id=d.id) outstanding,
+                d.total - (SELECT coalesce(sum(amount),0) FROM allocation a WHERE a.from_doc_id=d.id) unapplied,
+                (SELECT json_agg(json_build_object('doc_id', x.id, 'doc_no', x.doc_no, 'amount', a.amount, 'date', x.doc_date) ORDER BY x.doc_date, x.id)
+                   FROM allocation a JOIN document x ON x.id=a.to_doc_id WHERE a.from_doc_id=d.id) pays,
+                (SELECT json_agg(json_build_object('doc_id', x.id, 'doc_no', x.doc_no, 'amount', a.amount, 'date', x.doc_date) ORDER BY x.doc_date, x.id)
+                   FROM allocation a JOIN document x ON x.id=a.from_doc_id WHERE a.to_doc_id=d.id) paid_by,
+                u.full_name created_by
+                FROM document d LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
+                LEFT JOIN app_user u ON u.id=d.created_by
+                WHERE d.company_id=%s AND d.doc_type = ANY(%s) AND d.doc_type <> 'OB'
+                AND (d.doc_no ILIKE %s OR coalesce(cu.name,s.name,'') ILIKE %s OR coalesce(cu.code,s.code,'') ILIKE %s OR coalesce(d.reference,'') ILIKE %s
+                     OR EXISTS (SELECT 1 FROM allocation a JOIN document x ON x.id IN (a.from_doc_id, a.to_doc_id) AND x.id<>d.id
+                                WHERE (a.from_doc_id=d.id OR a.to_doc_id=d.id) AND x.doc_no ILIKE %s))
+                {"AND d.status=%s" if status else "AND %s::text=''"}
+                {"AND NOT d.closed AND d.status='posted'" if open_only else ""}
+                {"AND (d.customer_id=%s OR d.supplier_id=%s)" if party_id else "AND %s::int IS NULL AND %s::int IS NULL"}
+                ORDER BY d.doc_date DESC, d.id DESC LIMIT 500""", c.cid, types, f'%{q}%', f'%{q}%', f'%{q}%', f'%{q}%', f'%{q}%', status, party_id, party_id)
+    return rows
+
+
+@app.get('/api/documents/{doc_id}')
+def get_doc(doc_id: int, c: Ctx = Depends(company)):
+    with tx() as cur:
+        d = one(cur, """SELECT d.*, cu.name customer_name, cu.code customer_code, s.name supplier_name, s.code supplier_code,
+                        (SELECT doc_no FROM document x WHERE x.id=d.source_doc_id) source_no, u.full_name created_by_name
+                        FROM document d LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
+                        LEFT JOIN app_user u ON u.id=d.created_by WHERE d.id=%s AND d.company_id=%s""", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        c.need(DOC_PERM.get(d['doc_type'], 'accounting'))
+        d['lines'] = all_(cur, """SELECT l.*, i.code item_code, a.code account_code, a.name account_name FROM document_line l
+                                  LEFT JOIN item i ON i.id=l.item_id LEFT JOIN account a ON a.id=l.account_id WHERE document_id=%s ORDER BY seq""", doc_id)
+        if c.role not in SEES_COST:
+            for l in d['lines']: l.pop('unit_cost', None)
+        d['gl'] = all_(cur, """SELECT a.code, a.name, g.debit, g.credit, g.description FROM gl_entry g JOIN account a ON a.id=g.account_id
+                               WHERE g.document_id=%s ORDER BY g.debit DESC, g.id""", doc_id) if c.can('accounting') or c.role in SEES_COST else []
+        d['allocations'] = all_(cur, """SELECT a.id, a.amount, x.id doc_id, x.doc_no, x.doc_type, x.doc_date, x.reference, x.total doc_total,
+                                        ba.name method FROM allocation a
+                                        JOIN document x ON x.id = CASE WHEN a.from_doc_id=%s THEN a.to_doc_id ELSE a.from_doc_id END
+                                        LEFT JOIN account ba ON ba.id = x.bank_account_id
+                                        WHERE a.from_doc_id=%s OR a.to_doc_id=%s ORDER BY x.doc_date, x.id""", doc_id, doc_id, doc_id)
+        d['outstanding'] = engine.outstanding(cur, doc_id)
+        d['unapplied'] = engine.unapplied(cur, doc_id) if d['doc_type'] in ('OR', 'PV', 'CN') else None
+        d['children'] = all_(cur, "SELECT id, doc_type, doc_no, status FROM document WHERE source_doc_id=%s", doc_id)
+        d['history'] = all_(cur, """SELECT l.at, l.action, l.detail, u.full_name FROM audit_log l LEFT JOIN app_user u ON u.id=l.user_id
+                                    WHERE l.entity='document' AND l.entity_id=%s ORDER BY l.at""", doc_id)
+        d['can_convert_to'] = CONVERT.get(d['doc_type'], []) if d['status'] == 'posted' and not d['closed'] else []
+        return d
+
+
+@app.post('/api/documents/{doc_id}/post')
+def post_doc(doc_id: int, c: Ctx = Depends(company)):
+    with tx() as cur:
+        d = one(cur, "SELECT doc_type FROM document WHERE id=%s AND company_id=%s", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        c.need(DOC_PERM.get(d['doc_type'], 'accounting'))
+        engine.post(cur, doc_id, c.user['id'])
+    return {'ok': True}
+
+
+@app.post('/api/documents/{doc_id}/cancel')
+def cancel_doc(doc_id: int, c: Ctx = Depends(company)):
+    with tx() as cur:
+        d = one(cur, "SELECT doc_type FROM document WHERE id=%s AND company_id=%s", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        c.need(DOC_PERM.get(d['doc_type'], 'accounting'))
+        engine.cancel(cur, doc_id, c.user['id'])
+    return {'ok': True}
+
+
+@app.post('/api/documents/{doc_id}/convert/{to}')
+def convert(doc_id: int, to: str, c: Ctx = Depends(company)):
+    """Create a draft of the next document in the chain (e.g. SO -> DO), copying the lines."""
+    c.need(DOC_PERM.get(to, 'accounting'))
+    with tx() as cur:
+        d = one(cur, "SELECT * FROM document WHERE id=%s AND company_id=%s", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        if to not in CONVERT.get(d['doc_type'], []): raise Rule(f"A {d['doc_type']} can't become a {to}.")
+        if d['status'] != 'posted' or d['closed']: raise Rule('Only open, confirmed documents can be converted.')
+        no = engine.next_no(cur, c.cid, to)
+        n = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,supplier_id,description,reference,source_doc_id,created_by,total)
+                        VALUES (%s,%s,%s,current_date,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                c.cid, to, no, d['customer_id'], d['supplier_id'], d['description'], d['reference'] or d['doc_no'], doc_id, c.user['id'], d['total'])
+        cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount,account_id)
+                       SELECT %s,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount,account_id FROM document_line WHERE document_id=%s""", (n['id'], doc_id))
+        engine.audit(cur, c.cid, c.user['id'], 'document', n['id'], 'create', {'doc_no': no, 'from': d['doc_no']})
+        return {'id': n['id'], 'doc_no': no}
+
+
+@app.get('/api/payment-defaults/{doc_id}')
+def payment_defaults(doc_id: int, c: Ctx = Depends(company)):
+    """Everything needed to receive (or make) a payment for one invoice in a single step."""
+    with tx() as cur:
+        d = one(cur, """SELECT d.*, cu.name customer_name, cu.code customer_code, s.name supplier_name, s.code supplier_code
+                        FROM document d LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
+                        WHERE d.id=%s AND d.company_id=%s""", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        if d['doc_type'] not in ('IV', 'DN', 'PI') or d['status'] != 'posted': raise Rule('Payments are recorded against posted invoices.')
+        cust = d['doc_type'] != 'PI'
+        pay_type = 'OR' if cust else 'PV'
+        c.need('receipts' if cust else 'accounting')
+        col = 'customer_id' if cust else 'supplier_id'
+        last = one(cur, f"""SELECT d.bank_account_id FROM document d JOIN account a ON a.id=d.bank_account_id
+                            WHERE d.company_id=%s AND d.doc_type=%s AND d.status='posted' AND d.{col}=%s AND a.special IN ('BANK','CASH')
+                            ORDER BY d.doc_date DESC, d.id DESC LIMIT 1""", c.cid, pay_type, d[col])
+        bank = last['bank_account_id'] if last else engine.acct(cur, c.cid, 'BANK')
+        others = [o for o in reports.open_items(cur, c.cid, 'customer' if cust else 'supplier', d[col]) if o['id'] != doc_id]
+        bal = one(cur, f"SELECT coalesce(sum(g.debit-g.credit),0) b FROM gl_entry g WHERE g.account_id=(SELECT account_id FROM {'customer' if cust else 'supplier'} WHERE id=%s)", d[col])['b']
+        return {'pay_type': pay_type, 'party': 'customer' if cust else 'supplier', 'party_id': d[col],
+                'party_name': d['customer_name'] if cust else d['supplier_name'], 'party_code': d['customer_code'] if cust else d['supplier_code'],
+                'invoice': {'id': d['id'], 'doc_no': d['doc_no'], 'doc_date': d['doc_date'], 'total': d['total'], 'outstanding': engine.outstanding(cur, doc_id)},
+                'bank_account_id': bank, 'description': f"Payment for {d['doc_no']}", 'other_open': others,
+                'party_balance': bal if cust else -bal}
+
+
+@app.get('/api/open-items')
+def open_items(party: str, party_id: int, c: Ctx = Depends(company)):
+    with tx() as cur:
+        return reports.open_items(cur, c.cid, party, party_id)
+
+
+class Alloc(BaseModel):
+    from_doc_id: int
+    to_doc_id: int
+    amount: float
+
+
+@app.post('/api/allocations')
+def add_alloc(b: Alloc, c: Ctx = Depends(company)):
+    c.need('receipts')
+    with tx() as cur:
+        if not one(cur, "SELECT 1 FROM document WHERE id=%s AND company_id=%s", b.from_doc_id, c.cid): raise HTTPException(404)
+        engine.allocate(cur, b.from_doc_id, b.to_doc_id, b.amount, c.user['id'])
+    return {'ok': True}
+
+
+@app.delete('/api/allocations/{alloc_id}')
+def del_alloc(alloc_id: int, c: Ctx = Depends(company)):
+    c.need('receipts')
+    with tx() as cur:
+        cur.execute("DELETE FROM allocation WHERE id=%s AND company_id=%s", (alloc_id, c.cid))
+    return {'ok': True}
+
+
+# ---------------- field-sales order requests ----------------
+class ReqLine(BaseModel):
+    item_id: int
+    qty: float
+    uom: Optional[str] = None
+    uom_rate: float = 1
+    unit_price: float
+
+
+class ReqIn(BaseModel):
+    customer_id: int
+    note: Optional[str] = None
+    lines: list[ReqLine]
+
+
+def _req_lines(cur, rid, lines, keep_original):
+    if keep_original:
+        orig = {r['item_id']: r for r in all_(cur, "SELECT item_id, submitted_qty, submitted_price FROM order_request_line WHERE request_id=%s", rid)}
+    cur.execute("DELETE FROM order_request_line WHERE request_id=%s", (rid,))
+    total = Decimal(0)
+    cid = one(cur, "SELECT company_id FROM order_request WHERE id=%s", rid)['company_id']
+    for i, l in enumerate(lines):
+        if not one(cur, "SELECT 1 FROM item WHERE id=%s AND company_id=%s", l.item_id, cid): raise Rule('That item belongs to another company.')
+        if D(l.unit_price) < 0 or D(l.uom_rate) <= 0: raise Rule('Prices cannot be negative.')
+        if l.qty <= 0: continue
+        amt = r2(D(l.qty) * D(l.unit_price)); total += amt
+        o = orig.get(l.item_id, {}) if keep_original else {'submitted_qty': l.qty, 'submitted_price': l.unit_price}
+        cur.execute("""INSERT INTO order_request_line(request_id,seq,item_id,qty,uom,uom_rate,unit_price,amount,submitted_qty,submitted_price)
+                       VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (rid, i + 1, l.item_id, l.qty, l.uom, l.uom_rate, l.unit_price, amt,
+                       o.get('submitted_qty'), o.get('submitted_price')))
+    if total == 0: raise Rule('Add at least one item.')
+    cur.execute("UPDATE order_request SET total=%s WHERE id=%s", (total, rid))
+
+
+@app.post('/api/requests')
+def submit_request(b: ReqIn, c: Ctx = Depends(company)):
+    c.need('requests')
+    with tx() as cur:
+        if not one(cur, "SELECT 1 FROM customer WHERE id=%s AND company_id=%s", b.customer_id, c.cid): raise Rule('That customer belongs to another company.')
+        n = one(cur, "SELECT count(*)+1 n FROM order_request WHERE company_id=%s", c.cid)['n']
+        r = one(cur, "INSERT INTO order_request(company_id,req_no,customer_id,salesperson_id,note) VALUES (%s,%s,%s,%s,%s) RETURNING id",
+                c.cid, f'REQ-{n:05d}', b.customer_id, c.user['id'], b.note)
+        _req_lines(cur, r['id'], b.lines, False)
+        engine.audit(cur, c.cid, c.user['id'], 'request', r['id'], 'submit', {'req_no': f'REQ-{n:05d}'})
+        return {'id': r['id'], 'req_no': f'REQ-{n:05d}'}
+
+
+@app.get('/api/requests')
+def list_requests(status: str = '', c: Ctx = Depends(company)):
+    mine = c.role == 'field_sales'
+    if not mine: c.need('sales')
+    with tx() as cur:
+        return all_(cur, f"""SELECT r.id, r.req_no, r.status, r.submitted_at, r.reviewed_at, r.total, r.note, r.review_note,
+                    cu.name customer, u.full_name salesperson, rv.full_name reviewer, so.doc_no sales_order_no, r.sales_order_id,
+                    (SELECT count(*) FROM order_request_line l WHERE l.request_id=r.id) lines,
+                    (SELECT bool_or(l.qty IS DISTINCT FROM l.submitted_qty OR l.unit_price IS DISTINCT FROM l.submitted_price OR l.submitted_qty IS NULL)
+                       FROM order_request_line l WHERE l.request_id=r.id) edited
+                    FROM order_request r JOIN customer cu ON cu.id=r.customer_id JOIN app_user u ON u.id=r.salesperson_id
+                    LEFT JOIN app_user rv ON rv.id=r.reviewed_by LEFT JOIN document so ON so.id=r.sales_order_id
+                    WHERE r.company_id=%s {"AND r.salesperson_id=%s" if mine else "AND %s IS NOT NULL"}
+                    {"AND r.status=%s" if status else "AND %s=''"} ORDER BY r.submitted_at DESC LIMIT 300""",
+                    c.cid, c.user['id'] if mine else 0, status)
+
+
+@app.get('/api/requests/{rid}')
+def get_request(rid: int, c: Ctx = Depends(company)):
+    with tx() as cur:
+        r = one(cur, f"""SELECT r.*, cu.name customer, cu.code customer_code, cu.credit_limit, {_bal_sql('cu')} customer_balance,
+                         u.full_name salesperson, rv.full_name reviewer, so.doc_no sales_order_no
+                         FROM order_request r JOIN customer cu ON cu.id=r.customer_id JOIN app_user u ON u.id=r.salesperson_id
+                         LEFT JOIN app_user rv ON rv.id=r.reviewed_by LEFT JOIN document so ON so.id=r.sales_order_id
+                         WHERE r.id=%s AND r.company_id=%s""", rid, c.cid)
+        if not r: raise HTTPException(404)
+        if c.role == 'field_sales' and r['salesperson_id'] != c.user['id']: raise HTTPException(403)
+        r['lines'] = all_(cur, """SELECT l.*, i.code item_code, i.description, i.qty_on_hand, i.base_uom FROM order_request_line l
+                                  JOIN item i ON i.id=l.item_id WHERE request_id=%s ORDER BY seq""", rid)
+        r['history'] = all_(cur, """SELECT l.at, l.action, l.detail, u.full_name FROM audit_log l LEFT JOIN app_user u ON u.id=l.user_id
+                                    WHERE l.entity='request' AND l.entity_id=%s ORDER BY l.at""", rid)
+        return r
+
+
+class Review(BaseModel):
+    lines: Optional[list[ReqLine]] = None
+    review_note: Optional[str] = None
+
+
+@app.put('/api/requests/{rid}')
+def edit_request(rid: int, b: Review, c: Ctx = Depends(company)):
+    c.need('sales')
+    with tx() as cur:
+        r = one(cur, "SELECT status FROM order_request WHERE id=%s AND company_id=%s FOR UPDATE", rid, c.cid)
+        if r['status'] != 'submitted': raise Rule('This request has already been reviewed.')
+        before = all_(cur, "SELECT item_id, qty, unit_price FROM order_request_line WHERE request_id=%s", rid)
+        if b.lines is not None: _req_lines(cur, rid, b.lines, True)
+        after = all_(cur, "SELECT item_id, qty, unit_price FROM order_request_line WHERE request_id=%s", rid)
+        engine.audit(cur, c.cid, c.user['id'], 'request', rid, 'edit', {'before': before, 'after': after, 'note': b.review_note})
+    return {'ok': True}
+
+
+@app.post('/api/requests/{rid}/approve')
+def approve(rid: int, b: Review, c: Ctx = Depends(company)):
+    c.need('sales')
+    if c.role not in ('admin', 'bookkeeper'): raise HTTPException(403, 'Only an admin can approve orders.')
+    with tx() as cur:
+        r = one(cur, "SELECT * FROM order_request WHERE id=%s AND company_id=%s FOR UPDATE", rid, c.cid)
+        if r['status'] != 'submitted': raise Rule('This request has already been reviewed.')
+        if b.lines is not None: _req_lines(cur, rid, b.lines, True)
+        no = engine.next_no(cur, c.cid, 'SO')
+        so = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,description,reference,created_by)
+                         VALUES (%s,'SO',%s,current_date,%s,%s,%s,%s) RETURNING id""", c.cid, no, r['customer_id'], r['note'], r['req_no'], c.user['id'])
+        cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate,unit_price,amount)
+                       SELECT %s, l.seq, l.item_id, i.description, l.qty, l.uom, l.uom_rate, l.unit_price, l.amount
+                       FROM order_request_line l JOIN item i ON i.id=l.item_id WHERE l.request_id=%s""", (so['id'], rid))
+        engine.post(cur, so['id'], c.user['id'])
+        cur.execute("""UPDATE order_request SET status='approved', reviewed_by=%s, reviewed_at=now(), review_note=%s, sales_order_id=%s
+                       WHERE id=%s""", (c.user['id'], b.review_note, so['id'], rid))
+        engine.audit(cur, c.cid, c.user['id'], 'request', rid, 'approve', {'sales_order': no, 'note': b.review_note})
+        return {'sales_order_id': so['id'], 'doc_no': no}
+
+
+@app.post('/api/requests/{rid}/reject')
+def reject(rid: int, b: Review, c: Ctx = Depends(company)):
+    c.need('sales')
+    if c.role not in ('admin', 'bookkeeper'): raise HTTPException(403, 'Only an admin can reject orders.')
+    if not (b.review_note or '').strip(): raise Rule('Give the salesperson a reason.')
+    with tx() as cur:
+        r = one(cur, "SELECT status FROM order_request WHERE id=%s AND company_id=%s FOR UPDATE", rid, c.cid)
+        if r['status'] != 'submitted': raise Rule('This request has already been reviewed.')
+        cur.execute("UPDATE order_request SET status='rejected', reviewed_by=%s, reviewed_at=now(), review_note=%s WHERE id=%s",
+                    (c.user['id'], b.review_note, rid))
+        engine.audit(cur, c.cid, c.user['id'], 'request', rid, 'reject', {'note': b.review_note})
+    return {'ok': True}
+
+
+# ---------------- POS till (modelled on SQL-POS) ----------------
+def _ensure_paytypes(cur, cid):
+    """Default payment types, as in Mustawa's SQL-POS: Cash, Credit Card, DuitNow, BIBD Online, Baiduri Online."""
+    if one(cur, "SELECT 1 FROM pos_paytype WHERE company_id=%s LIMIT 1", cid): return
+    cash, bank = engine.acct(cur, cid, 'CASH'), engine.acct(cur, cid, 'BANK')
+    acc = lambda words: next((r['id'] for r in all_(cur, "SELECT id, name FROM account WHERE company_id=%s AND type='asset'", cid)
+                              if any(w in r['name'].upper() for w in words) and 'CASH' not in r['name'].upper()), bank)
+    for i, (code, name, kind, account) in enumerate([('CASH', 'Cash', 'cash', cash), ('CARD', 'Credit Card', 'card', bank),
+                                                     ('DUITNOW', 'DuitNow', 'online', bank), ('BIBD', 'BIBD Online', 'online', acc(['BIBD'])),
+                                                     ('BAIDURI', 'Baiduri Online', 'online', acc(['BAIDURI']))]):
+        cur.execute("INSERT INTO pos_paytype(company_id,code,name,kind,account_id,sort) VALUES (%s,%s,%s,%s,%s,%s)", (cid, code, name, kind, account, i))
+
+
+def pos_ctx(c: Ctx = Depends(company)) -> Ctx:
+    """Till access: cashier, counter sales or owner, and only for the till's company."""
+    c.need('pos') if c.role == 'cashier' else c.need('sales')
+    with tx() as cur:
+        if one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'] != POS_COMPANY:
+            raise HTTPException(400, f'The till runs for {POS_COMPANY} only.')
+        _ensure_paytypes(cur, c.cid)
+    return c
+
+
+@app.get('/api/pos/paytypes')
+def pos_paytypes(c: Ctx = Depends(pos_ctx)):
+    with tx() as cur:
+        return all_(cur, "SELECT id, code, name, kind FROM pos_paytype WHERE company_id=%s AND active ORDER BY sort, id", c.cid)
+
+
+def _open_shift(cur, c):
+    return one(cur, "SELECT * FROM pos_shift WHERE company_id=%s AND user_id=%s AND closed_at IS NULL", c.cid, c.user['id'])
+
+
+def _shift_summary(cur, shift):
+    pays = all_(cur, """SELECT t.code, t.name, t.kind, count(DISTINCT p.document_id) n, coalesce(sum(p.amount),0) total
+                        FROM pos_paytype t LEFT JOIN document_payment p ON p.paytype_id=t.id
+                          AND p.document_id IN (SELECT id FROM document WHERE shift_id=%s AND status='posted')
+                        WHERE t.company_id=%s GROUP BY t.id ORDER BY t.sort, t.id""", shift['id'], shift['company_id'])
+    by = {p['code']: {'name': p['name'], 'kind': p['kind'], 'count': p['n'], 'total': r2(p['total'])} for p in pays}
+    sales = one(cur, "SELECT count(*) n, coalesce(sum(total),0) t, coalesce(sum((SELECT sum(discount) FROM document_line l WHERE l.document_id=d.id)),0) disc FROM document d WHERE shift_id=%s AND status='posted' AND doc_type='CS'", shift['id'])
+    voids = one(cur, "SELECT count(*) n, coalesce(sum(total),0) t FROM document WHERE shift_id=%s AND status='cancelled'", shift['id'])
+    moves = all_(cur, "SELECT m.kind, m.amount, m.reason, m.created_at, d.doc_no FROM pos_cash_move m LEFT JOIN document d ON d.id=m.document_id WHERE m.shift_id=%s ORDER BY m.id", shift['id'])
+    cash_in = r2(sum((D(m['amount']) for m in moves if m['kind'] == 'in'), Decimal(0)))
+    cash_out = r2(sum((D(m['amount']) for m in moves if m['kind'] == 'out'), Decimal(0)))
+    cash_sales = r2(sum((v['total'] for v in by.values() if v['kind'] == 'cash'), Decimal(0)))
+    expected = r2(D(shift['opening_float']) + cash_sales + cash_in - cash_out)
+    out = {**shift, 'by_paytype': by, 'sales': sales['n'], 'gross': r2(sales['t']), 'discounts': r2(sales['disc']),
+           'voids': voids['n'], 'voided_total': r2(voids['t']), 'cash_sales': cash_sales, 'cash_in': cash_in, 'cash_out': cash_out,
+           'cash_moves': moves, 'expected_cash': shift['expected_cash'] if shift['closed_at'] else expected,
+           'counter': 'C1'}
+    if shift['closed_at']: out['difference'] = r2(D(shift['counted_cash']) - D(shift['expected_cash']))
+    out['cashier'] = one(cur, "SELECT full_name FROM app_user WHERE id=%s", shift['user_id'])['full_name']
+    out['company'] = one(cur, "SELECT name FROM company WHERE id=%s", shift['company_id'])['name']
+    return out
+
+
+@app.get('/api/pos/shift')
+def pos_shift(c: Ctx = Depends(pos_ctx)):
+    """The signed-in cashier's open counter with running totals, or null when the counter is closed."""
+    with tx() as cur:
+        s = _open_shift(cur, c)
+        return {'shift': _shift_summary(cur, s) if s else None,
+                'default_float': one(cur, "SELECT pos_default_float f FROM company WHERE id=%s", c.cid)['f']}
+
+
+class ShiftOpen(BaseModel):
+    opening_float: float = 0
+    save_default: bool = False
+
+
+@app.post('/api/pos/shift/open')
+def pos_shift_open(b: ShiftOpen, c: Ctx = Depends(pos_ctx)):
+    if b.opening_float < 0: raise Rule('The opening balance cannot be negative.')
+    with tx() as cur:
+        if _open_shift(cur, c): raise Rule('Your counter is already open. Close it first.')
+        n = one(cur, "SELECT count(*)+1 n FROM pos_shift WHERE company_id=%s", c.cid)['n']
+        s = one(cur, "INSERT INTO pos_shift(company_id,user_id,shift_no,opening_float) VALUES (%s,%s,%s,%s) RETURNING *",
+                c.cid, c.user['id'], f"C1-{datetime.date.today().isoformat()}-{n:03d}", r2(b.opening_float))
+        if b.save_default: cur.execute("UPDATE company SET pos_default_float=%s WHERE id=%s", (r2(b.opening_float), c.cid))
+        engine.audit(cur, c.cid, c.user['id'], 'pos_shift', s['id'], 'open', {'float': str(b.opening_float)})
+        return {'shift': _shift_summary(cur, s)}
+
+
+class CashMove(BaseModel):
+    kind: str            # in | out
+    amount: float
+    reason: str
+    target: str = 'bank'  # bank: from/to the bank; expense: petty-cash expense (out only)
+
+
+@app.post('/api/pos/cash')
+def pos_cash(b: CashMove, c: Ctx = Depends(pos_ctx)):
+    """Cash In / Cash Out of the drawer during a shift (SQL-POS 'Cash In' / 'Cash Out'), posted to the ledger."""
+    if b.kind not in ('in', 'out'): raise Rule('Choose Cash In or Cash Out.')
+    if b.amount <= 0: raise Rule('Enter an amount greater than zero.')
+    if not b.reason.strip(): raise Rule('Give a reason.')
+    with tx() as cur:
+        s = _open_shift(cur, c)
+        if not s: raise Rule('Open the counter first.')
+        if b.kind == 'out' and D(b.amount) > D(_shift_summary(cur, s)['expected_cash']): raise Rule('There is not that much cash in the drawer.')
+        cash = engine.acct(cur, c.cid, 'CASH')
+        other = engine.acct(cur, c.cid, 'PURCHASES') if (b.kind == 'out' and b.target == 'expense') else engine.acct(cur, c.cid, 'BANK')
+        no = engine.next_no(cur, c.cid, 'JE')
+        d = one(cur, "INSERT INTO document(company_id,doc_type,doc_no,doc_date,description,reference,created_by,shift_id) VALUES (%s,'JE',%s,current_date,%s,%s,%s,%s) RETURNING id",
+                c.cid, no, f"POS cash {b.kind}: {b.reason}", s['shift_no'], c.user['id'], s['id'])
+        dr, cr = (cash, other) if b.kind == 'in' else (other, cash)
+        cur.execute("INSERT INTO document_line(document_id,seq,account_id,debit,credit,description) VALUES (%s,1,%s,%s,0,%s),(%s,2,%s,0,%s,%s)",
+                    (d['id'], dr, r2(b.amount), b.reason, d['id'], cr, r2(b.amount), b.reason))
+        engine.post(cur, d['id'], c.user['id'])
+        cur.execute("INSERT INTO pos_cash_move(company_id,shift_id,user_id,kind,amount,reason,document_id) VALUES (%s,%s,%s,%s,%s,%s,%s)",
+                    (c.cid, s['id'], c.user['id'], b.kind, r2(b.amount), b.reason.strip(), d['id']))
+        return {'shift': _shift_summary(cur, _open_shift(cur, c))}
+
+
+class ShiftClose(BaseModel):
+    counted_cash: float
+    note: Optional[str] = None
+
+
+@app.post('/api/pos/shift/close')
+def pos_shift_close(b: ShiftClose, c: Ctx = Depends(pos_ctx)):
+    """Close Counter with the cash counted in the drawer; returns the counter closing (Z) report."""
+    if b.counted_cash < 0: raise Rule('Counted cash cannot be negative.')
+    with tx() as cur:
+        s = _open_shift(cur, c)
+        if not s: raise Rule('The counter is not open.')
+        expected = _shift_summary(cur, s)['expected_cash']
+        diff = r2(D(b.counted_cash) - D(expected))
+        if diff != 0 and not (b.note or '').strip(): raise Rule(f'The drawer is {"over" if diff > 0 else "short"} by {abs(diff)}. Add a note to explain.')
+        cur.execute("UPDATE pos_shift SET closed_at=now(), expected_cash=%s, counted_cash=%s, note=%s WHERE id=%s",
+                    (expected, r2(b.counted_cash), b.note, s['id']))
+        engine.audit(cur, c.cid, c.user['id'], 'pos_shift', s['id'], 'close', {'expected': str(expected), 'counted': str(b.counted_cash)})
+        return _shift_summary(cur, one(cur, "SELECT * FROM pos_shift WHERE id=%s", s['id']))
+
+
+@app.get('/api/pos/shifts')
+def pos_shifts(c: Ctx = Depends(company)):
+    """Office view: every counter session with its cash count."""
+    c.need('accounting')
+    with tx() as cur:
+        return [_shift_summary(cur, s) for s in all_(cur, "SELECT * FROM pos_shift WHERE company_id=%s ORDER BY id DESC LIMIT 200", c.cid)]
+
+
+class PosLine(BaseModel):
+    item_id: int
+    qty: float
+    uom: Optional[str] = None
+    discount: float = 0                 # amount off this line
+    unit_price: Optional[float] = None  # PRICE override (supervisors only)
+
+
+class PosPay(BaseModel):
+    paytype_id: int
+    amount: float
+    reference: Optional[str] = None
+
+
+class PosSale(BaseModel):
+    lines: list[PosLine]
+    payments: list[PosPay]
+    tendered: Optional[float] = None   # cash handed over (for the cash part)
+    customer_id: Optional[int] = None
+
+
+def _pos_price(cur, cid, item_id, uom):
+    it = one(cur, "SELECT id, code, description, base_uom, sell_price FROM item WHERE id=%s AND company_id=%s AND active", item_id, cid)
+    if not it: raise Rule('That item is not available in this shop.')
+    u = one(cur, "SELECT uom, rate, price FROM item_uom WHERE item_id=%s AND uom=%s", item_id, uom or it['base_uom'])
+    if u: return it, u['uom'], D(u['rate']), D(u['price'] if u['price'] is not None else it['sell_price'])
+    return it, it['base_uom'], Decimal(1), D(it['sell_price'])
+
+
+@app.post('/api/pos/sale')
+def pos_sale(b: PosSale, c: Ctx = Depends(pos_ctx)):
+    """Ring up a till sale in the open counter, paid with up to 3 payment types (as SQL-POS allows)."""
+    if not b.lines: raise Rule('The bill is empty.')
+    if not b.payments: raise Rule('Choose how the customer pays.')
+    if len(b.payments) > 3: raise Rule('A bill can be split over at most 3 payment types.')
+    sup = c.role != 'cashier'
+    with tx() as cur:
+        shift = _open_shift(cur, c)
+        if not shift: raise Rule('Open the counter before selling.')
+        if b.customer_id and not one(cur, "SELECT 1 FROM customer WHERE id=%s AND company_id=%s", b.customer_id, c.cid): raise Rule('Unknown customer.')
+        priced, total = [], Decimal(0)
+        for l in b.lines:
+            if l.qty <= 0: raise Rule('Quantities must be greater than zero.')
+            it, uom, rate, price = _pos_price(cur, c.cid, l.item_id, l.uom)
+            if l.unit_price is not None and D(l.unit_price) != price:
+                if not sup: raise Rule('Changing a price needs a supervisor.')
+                price = D(l.unit_price)
+            if l.discount and not sup: raise Rule('Discounts need a supervisor.')
+            if price <= 0: raise Rule(f"{it['code']} has no selling price. Ask the office to set one before selling it.")
+            amt = r2(D(l.qty) * price - D(l.discount))
+            if amt < 0 or l.discount < 0: raise Rule('Discount is more than the line amount.')
+            priced.append((it, uom, rate, price, l, amt)); total += amt
+        total = r2(total)
+        types = {t['id']: t for t in all_(cur, "SELECT * FROM pos_paytype WHERE company_id=%s AND active", c.cid)}
+        if any(p.paytype_id not in types for p in b.payments): raise Rule('Unknown payment type.')
+        if any(p.amount <= 0 for p in b.payments): raise Rule('Payment amounts must be greater than zero.')
+        paid = r2(sum(D(p.amount) for p in b.payments))
+        cash_part = r2(sum((D(p.amount) for p in b.payments if types[p.paytype_id]['kind'] == 'cash'), Decimal(0)))
+        if paid != total: raise Rule(f'Payments ({paid}) must add up to the bill ({total}).')
+        tendered = r2(b.tendered) if b.tendered is not None else cash_part
+        if cash_part and tendered < cash_part: raise Rule(f'Cash given ({tendered}) is less than the cash due ({cash_part}).')
+        first = types[b.payments[0].paytype_id]
+        no = engine.next_no(cur, c.cid, 'CS')
+        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,bank_account_id,description,reference,created_by,pay_method,tendered,shift_id)
+                        VALUES (%s,'CS',%s,current_date,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                c.cid, no, b.customer_id, first['account_id'], f"POS sale ({shift['shift_no']})", b.payments[0].reference, c.user['id'],
+                ' + '.join(types[p.paytype_id]['name'] for p in b.payments), tendered, shift['id'])
+        for i, (it, uom, rate, price, l, amt) in enumerate(priced):
+            cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount)
+                           VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (d['id'], i + 1, it['id'], it['description'], l.qty, uom, rate, price, l.discount, amt))
+        for p in b.payments:
+            cur.execute("INSERT INTO document_payment(document_id,paytype_id,amount,reference) VALUES (%s,%s,%s,%s)", (d['id'], p.paytype_id, r2(p.amount), p.reference))
+        cur.execute("UPDATE document SET total=%s WHERE id=%s", (total, d['id']))
+        engine.post(cur, d['id'], c.user['id'])
+        return _receipt(cur, d['id'])
+
+
+def _receipt(cur, doc_id):
+    d = one(cur, """SELECT d.id, d.doc_no, d.posted_at, d.total, d.pay_method, d.tendered, d.status, co.name company,
+                    co.currency_symbol, u.full_name cashier, cu.name customer, sh.shift_no
+                    FROM document d JOIN company co ON co.id=d.company_id LEFT JOIN app_user u ON u.id=d.created_by
+                    LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN pos_shift sh ON sh.id=d.shift_id WHERE d.id=%s""", doc_id)
+    d['lines'] = all_(cur, "SELECT l.description, i.code, l.qty, l.uom, l.unit_price, l.discount, l.amount FROM document_line l JOIN item i ON i.id=l.item_id WHERE document_id=%s ORDER BY seq", doc_id)
+    d['payments'] = all_(cur, "SELECT t.name, t.kind, p.amount, p.reference FROM document_payment p JOIN pos_paytype t ON t.id=p.paytype_id WHERE p.document_id=%s ORDER BY p.id", doc_id)
+    cash = sum((D(p['amount']) for p in d['payments'] if p['kind'] == 'cash'), Decimal(0))
+    d['discount'] = r2(sum((D(l['discount']) for l in d['lines']), Decimal(0)))
+    d['change'] = r2(D(d['tendered']) - cash) if cash else Decimal(0)
+    return d
+
+
+@app.get('/api/pos/receipt/{doc_id}')
+def pos_receipt(doc_id: int, c: Ctx = Depends(pos_ctx)):
+    with tx() as cur:
+        if not one(cur, "SELECT 1 FROM document WHERE id=%s AND company_id=%s AND doc_type='CS'", doc_id, c.cid): raise HTTPException(404)
+        return _receipt(cur, doc_id)
+
+
+@app.get('/api/pos/today')
+def pos_today(c: Ctx = Depends(pos_ctx)):
+    """Bills in the cashier's open counter (Check Sales History / reprint / void)."""
+    with tx() as cur:
+        s = _open_shift(cur, c)
+        if not s: return {'sales': [], 'count': 0, 'grand_total': 0}
+        sales = all_(cur, """SELECT d.id, d.doc_no, d.posted_at, d.total, d.pay_method, d.status,
+                             (SELECT count(*) FROM document_line l WHERE l.document_id=d.id) items
+                             FROM document d WHERE d.shift_id=%s AND d.doc_type='CS' ORDER BY d.id DESC""", s['id'])
+        sm = _shift_summary(cur, s)
+        return {'sales': sales, 'count': sm['sales'], 'grand_total': sm['gross']}
+
+
+@app.post('/api/pos/void/{doc_id}')
+def pos_void(doc_id: int, c: Ctx = Depends(pos_ctx)):
+    """Void Bill: a cashier can void their own bills from the open counter; supervisors can void any till bill."""
+    with tx() as cur:
+        d = one(cur, "SELECT * FROM document WHERE id=%s AND company_id=%s AND doc_type='CS'", doc_id, c.cid)
+        if not d: raise HTTPException(404)
+        if c.role == 'cashier':
+            s = _open_shift(cur, c)
+            if d['created_by'] != c.user['id'] or not s or d['shift_id'] != s['id']:
+                raise HTTPException(403, 'You can only void your own bills from this counter session.')
+        engine.cancel(cur, doc_id, c.user['id'])
+    return {'ok': True}
+
+
+# ---------------- accounting admin ----------------
+class Lock(BaseModel):
+    locked_until: Optional[datetime.date]
+
+
+@app.put('/api/company/lock')
+def lock(b: Lock, c: Ctx = Depends(company)):
+    c.need('accounting')
+    with tx() as cur:
+        cur.execute("UPDATE company SET locked_until=%s WHERE id=%s", (b.locked_until, c.cid))
+        engine.audit(cur, c.cid, c.user['id'], 'company', c.cid, 'lock', {'until': b.locked_until})
+    return {'ok': True}
+
+
+class Settings(BaseModel):
+    currency_symbol: str
+
+
+@app.put('/api/company/settings')
+def settings(b: Settings, c: Ctx = Depends(company)):
+    c.need('accounting')
+    with tx() as cur:
+        cur.execute("UPDATE company SET currency_symbol=%s WHERE id=%s", (b.currency_symbol.strip()[:6], c.cid))
+    return {'ok': True}
+
+
+class Clear(BaseModel):
+    entry_ids: list[int]
+    cleared_on: Optional[datetime.date]
+
+
+@app.post('/api/bank/clear')
+def bank_clear(b: Clear, c: Ctx = Depends(company)):
+    c.need('accounting')
+    with tx() as cur:
+        cur.execute("UPDATE gl_entry SET cleared_on=%s WHERE id = ANY(%s) AND company_id=%s", (b.cleared_on, b.entry_ids, c.cid))
+    return {'ok': True}
+
+
+@app.post('/api/admin/copy/{src}/{dst}')
+def copy_company(src: str, dst: str, c: Ctx = Depends(ctx)):
+    """Owner only: copy items (with stock), customers and suppliers from one group company into the other."""
+    if c.role != 'admin': raise HTTPException(403, 'Only the owner can copy between companies.')
+    import copy_company as cc
+    with tx() as cur:
+        return {k: str(v) for k, v in cc.copy_into(cur, src.upper(), dst.upper(), c.user['id']).items()}
+
+
+@app.post('/api/admin/reimport/{code}')
+def reimport(code: str, c: Ctx = Depends(ctx)):
+    if c.role != 'admin': raise HTTPException(403, 'Only the owner can re-import.')
+    with tx() as cur:
+        log = importer.run(cur, code.upper())
+        engine.audit(cur, None, c.user['id'], 'company', None, 'reimport', {'company': code, **{k: str(v) for k, v in log.items()}})
+        return {k: str(v) for k, v in log.items()}
+
+
+# ---------------- reports ----------------
+def _scope(c: Ctx, company_param: Optional[str]):
+    with tx() as cur:
+        if company_param == 'ALL' or (company_param is None and not c.cid):
+            return [r['id'] for r in all_(cur, "SELECT id FROM company ORDER BY id")]
+    return [c.cid]
+
+
+@app.get('/api/reports/{name}')
+def report(name: str, request: Request, c: Ctx = Depends(ctx)):
+    perm = {'dashboard': None, 'sales-by-item': 'reports_sales', 'sales-by-customer': 'reports_sales', 'stock-value': 'reports_stock',
+            'low-stock': 'stock_view', 'customer-statement': 'receipts'}.get(name, 'accounting')
+    if perm: c.need(perm)
+    p = dict(request.query_params)
+    scope = _scope(c, p.pop('company', None))
+    if name == 'pos-shifts':
+        with tx() as cur:
+            return [_shift_summary(cur, x) for x in all_(cur, "SELECT * FROM pos_shift WHERE company_id = ANY(%s) ORDER BY id DESC LIMIT 300", scope)]
+    fn = getattr(reports, name.replace('-', '_'), None)
+    if not fn: raise HTTPException(404)
+    with tx() as cur:
+        out = fn(cur, scope, **p)
+    if name == 'dashboard' and c.role not in SEES_COST:
+        out.pop('gross_profit', None); out.pop('stock_value', None)
+    return out
+
+
+# ---------------- web app ----------------
+DIST = os.path.join(os.path.dirname(__file__), '..', 'frontend', 'dist')
+if os.path.isdir(DIST):
+    app.mount('/assets', StaticFiles(directory=os.path.join(DIST, 'assets')), name='assets')
+
+    @app.get('/{path:path}')
+    def spa(path: str):
+        f = os.path.join(DIST, path)
+        return FileResponse(f if path and os.path.isfile(f) else os.path.join(DIST, 'index.html'))
