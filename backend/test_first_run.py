@@ -42,6 +42,95 @@ try:
     check('sample staff logins work on their pages', all(c.post('/api/login', json={'username': u, 'password': 'demo123', 'portal': p}).status_code == 200
                                                        for u, p in [('books', 'admin'), ('ali', 'sales'), ('till1', 'pos')]))
     check('owner can set up a second company', c.post('/api/companies', headers=H, json={'name': 'Second Co', 'chart_method': 'copy', 'copy_from': me['companies'][0]['id']}).status_code == 200)
+    # ---- employee logins ----
+    hb = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'books', 'password': 'demo123'}).json()['token']}
+    check('only the owner sees the logins list', c.get('/api/users', headers=H).status_code == 200 and c.get('/api/users', headers=hb).status_code == 403)
+    r = c.post('/api/users', headers=H, json={'username': 'Aminah', 'full_name': 'Aminah (Cashier)', 'role': 'cashier', 'password': 'Till-pass-1'})
+    check('owner creates a cashier login', r.status_code == 200, r.text); aid = r.json()['id']
+    check('new cashier signs in at the till', c.post('/api/login', json={'username': 'aminah', 'password': 'Till-pass-1', 'portal': 'pos'}).status_code == 200)
+    check('...but not at the office', c.post('/api/login', json={'username': 'aminah', 'password': 'Till-pass-1', 'portal': 'admin'}).status_code == 403)
+    for ubody, why in [({'username': 'aminah', 'full_name': 'X', 'role': 'sales', 'password': 'Another-1'}, 'duplicate username'),
+                      ({'username': 'x y', 'full_name': 'X', 'role': 'sales', 'password': 'Another-1'}, 'space in username'),
+                      ({'username': 'newone', 'full_name': 'X', 'role': 'sales', 'password': 'short'}, 'short password'),
+                      ({'username': 'newone', 'full_name': 'X', 'role': 'king', 'password': 'Another-1'}, 'unknown role'),
+                      ({'username': 'newone', 'full_name': ' ', 'role': 'sales', 'password': 'Another-1'}, 'no name')]:
+        check(f'login refused: {why}', c.post('/api/users', headers=H, json=ubody).status_code == 400)
+    check('bookkeeper cannot create logins', c.post('/api/users', headers=hb, json={'username': 'sneaky', 'full_name': 'S', 'role': 'admin', 'password': 'Sneaky-pass'}).status_code == 403)
+    r = c.put(f'/api/users/{aid}', headers=H, json={'full_name': 'Aminah', 'role': 'sales', 'active': True, 'password': 'New-pass-22'})
+    check('owner changes role and resets password', r.status_code == 200 and c.post('/api/login', json={'username': 'aminah', 'password': 'New-pass-22', 'portal': 'admin'}).status_code == 200, r.text)
+    ta = c.post('/api/login', json={'username': 'aminah', 'password': 'New-pass-22'}).json()['token']
+    c.put(f'/api/users/{aid}', headers=H, json={'full_name': 'Aminah', 'role': 'sales', 'active': False})
+    check('switched-off login cannot sign in', c.post('/api/login', json={'username': 'aminah', 'password': 'New-pass-22'}).status_code == 401)
+    check('...and an open session stops working', c.get('/api/me', headers={'Authorization': 'Bearer ' + ta}).status_code == 401)
+    oid = me['user']['id']
+    check("owner can't demote or switch off themselves", c.put(f'/api/users/{oid}', headers=H, json={'full_name': 'B', 'role': 'sales', 'active': True}).status_code == 400
+          and c.put(f'/api/users/{oid}', headers=H, json={'full_name': 'B', 'role': 'admin', 'active': False}).status_code == 400)
+    r2 = c.post('/api/users', headers=H, json={'username': 'partner', 'full_name': 'Partner', 'role': 'admin', 'password': 'Partner-pass'})
+    hp = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'partner', 'password': 'Partner-pass'}).json()['token']}
+    check('second owner can switch off the first owner', c.put(f'/api/users/{oid}', headers=hp, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': False}).status_code == 200)
+    check('...but not leave no active owner at all', c.put(f"/api/users/{r2.json()['id']}", headers=hp, json={'full_name': 'Partner', 'role': 'admin', 'active': False}).status_code == 400)
+    c.put(f'/api/users/{oid}', headers=hp, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': True})
+    # ---- own password ----
+    check('change own password needs the current one', c.put('/api/me/password', headers=hb, json={'current': 'wrong', 'new': 'Books-new-1'}).status_code == 400)
+    check('change own password', c.put('/api/me/password', headers=hb, json={'current': 'demo123', 'new': 'Books-new-1'}).status_code == 200
+          and c.post('/api/login', json={'username': 'books', 'password': 'Books-new-1'}).status_code == 200)
+    # ---- backup, restore, reset ----
+    hc = {**H, 'X-Company': str(me['companies'][0]['id'])}
+    cust = c.post('/api/customers', headers=hc, json={'code': 'C1', 'name': 'Backup Customer'}).json()['id']
+    acc4000 = next(a['id'] for a in c.get('/api/accounts', headers=hc).json() if a['code'] == '4000')
+    inv = c.post('/api/documents', headers=hc, json={'doc_type': 'IV', 'customer_id': cust, 'doc_date': '2026-12-16', 'post': True,
+                                                     'lines': [{'account_id': acc4000, 'description': 'Fee', 'qty': 1, 'unit_price': 250}]})
+    check('an invoice to back up', inv.status_code == 200, inv.text)
+    check('only the owner can download a backup', c.get('/api/admin/backup', headers=hb).status_code == 403)
+    b = c.get('/api/admin/backup', headers=H)
+    bk = b.json()
+    check('backup downloads as a JSON file', b.status_code == 200 and 'attachment' in b.headers.get('content-disposition', '') and bk['format'] == 'msb-ledger-backup')
+    check('backup summary', bk['summary']['documents'] >= 1 and 'Kedai Contoh Sdn Bhd' in bk['summary']['companies'], bk['summary'])
+    before = {t: len(rows) for t, rows in bk['tables'].items()}      # what the backup holds
+    c.post('/api/customers', headers=hc, json={'code': 'C2', 'name': 'Made After Backup'})
+    check('restore refuses a file that is not a backup', c.post('/api/admin/restore', headers=H, json={'hello': 1}).status_code == 400)
+    check('only the owner can restore', c.post('/api/admin/restore', headers=hb, json=bk).status_code == 403)
+    r = c.post('/api/admin/restore', headers=H, json=bk)
+    check('restore succeeds', r.status_code == 200, r.text[:300])
+    with tx() as cur:
+        after = {t: cur.execute(f'SELECT count(*) n FROM "{t}"').fetchone()['n'] for t in bk['tables']}
+        later = cur.execute("SELECT count(*) n FROM customer WHERE code='C2'").fetchone()['n']
+    check('every table has exactly the backed-up rows', before == after, {t: (before[t], after[t]) for t in before if before[t] != after[t]})
+    check('things made after the backup are gone', later == 0)
+    H2 = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'boss', 'password': 'Str0ng-pass'}).json()['token']}
+    hc2 = {**H2, 'X-Company': str(me['companies'][0]['id'])}
+    check('restored invoice still there and books balance', any(d['doc_no'] == inv.json()['doc_no'] for d in c.get('/api/documents?type=IV', headers=hc2).json())
+          and (lambda tb: abs(float(tb['total_debit']) - float(tb['total_credit'])) < 0.005)(c.get('/api/reports/trial-balance', headers=hc2).json()))
+    nc = c.post('/api/customers', headers=hc2, json={'code': 'C3', 'name': 'After Restore'})
+    check('new records after a restore get fresh ids', nc.status_code == 200, nc.text)
+    check('reset needs the word RESET', c.post('/api/admin/reset', headers=H2, json={'confirm': 'reset'}).status_code == 400)
+    check('only the owner can reset', c.post('/api/admin/reset', headers=hb, json={'confirm': 'RESET'}).status_code in (401, 403))
+    check('reset wipes everything', c.post('/api/admin/reset', headers=H2, json={'confirm': 'RESET'}).status_code == 200
+          and c.get('/api/setup/status').json() == {'first_run': True})
+    check('after a reset nobody is signed in', c.get('/api/me', headers=H2).status_code == 401)
+    r = c.post('/api/setup/first', json=body)
+    check('first-time setup works again after a reset', r.status_code == 200, r.text)
+    H = {'Authorization': 'Bearer ' + (r.json().get('token') or '')}
+    r = c.post('/api/admin/restore', headers=H, json=bk)
+    check('a backup restores onto a freshly set-up system', r.status_code == 200 and c.post('/api/login', json={'username': 'books', 'password': 'Books-new-1'}).status_code == 200, r.text[:200])
+    # ---- start screen: sample company and opening a backup without signing in ----
+    with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
+    check('start screen tests begin from an empty system', c.get('/api/setup/status').json()['first_run'])
+    import time; t0 = time.time()
+    r = c.post('/api/setup/sample')
+    check('explore a sample company loads it', r.status_code == 200 and r.json()['summary']['companies'] == ['Rockwin Sdn Bhd', 'Mustawa Sdn Bhd'], r.text[:200])
+    print(f'        (sample loaded in {time.time() - t0:.1f}s)')
+    hs = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'owner', 'password': 'demo123'}).json()['token']}
+    m = c.get('/api/me', headers=hs).json()
+    tb = c.get('/api/reports/trial-balance', headers={**hs, 'X-Company': str(m['companies'][0]['id'])}).json()
+    check('sample signs in as owner/demo123 and its books balance', abs(float(tb['total_debit']) - float(tb['total_credit'])) < 0.005)
+    check('sample cannot be loaded over a set-up system', c.post('/api/setup/sample').status_code == 409)
+    check('a backup cannot be opened without signing in once set up', c.post('/api/setup/restore', json=bk).status_code == 409)
+    with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
+    check('open an existing company: junk refused', c.post('/api/setup/restore', json={'x': 1}).status_code == 400)
+    r = c.post('/api/setup/restore', json=bk)
+    check('open an existing company from a backup file', r.status_code == 200 and c.post('/api/login', json={'username': 'boss', 'password': 'Str0ng-pass'}).status_code == 200, r.text[:200])
+    with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     # without sample staff
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     r = c.post('/api/setup/first', json={**body, 'staff_logins': False})

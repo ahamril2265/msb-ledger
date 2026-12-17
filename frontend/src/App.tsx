@@ -17,6 +17,8 @@ import Reports from './pages/Reports'
 import { FieldHome, FieldOrder, FieldMine, FieldRequest } from './pages/Field'
 import Pos from './pages/Pos'
 import CompanySetup from './pages/CompanySetup'
+import Users from './pages/Users'
+import StartScreen from './pages/StartScreen'
 
 const ALLOWED: Record<string, string[]> = {
   admin: ['admin', 'bookkeeper', 'sales', 'store'],
@@ -30,11 +32,11 @@ export default function App() {
   // brand-new system (no logins yet): run the setup wizard before any sign-in; it creates the owner login at the end
   const [firstRun, setFirstRun] = useState<boolean | null>(null)
   useEffect(() => {
-    fetch('/api/setup/status').then(r => r.json()).then(d => { if (d.first_run) session.setToken(null); setFirstRun(!!d.first_run) }).catch(() => setFirstRun(false))
+    fetch('/api/setup/status', { headers: { 'X-Client': 'msb-2' } }).then(r => r.json()).then(d => { if (d.first_run) session.setToken(null); setFirstRun(!!d.first_run) }).catch(() => setFirstRun(false))
   }, [])
   if (firstRun === null) return <Center h="100vh"><Loader /></Center>
   if (firstRun) return portal === 'admin'
-    ? <Box p="lg"><CompanySetup firstRun onSignedIn={() => setFirstRun(false)} /></Box>
+    ? <StartScreen onSignedIn={() => setFirstRun(false)} />
     : <Center h="100vh" p="md"><Stack align="center"><Text ta="center">MSB Ledger hasn't been set up yet. Open the Office page to set up the company and the owner login.</Text>
         <Button component="a" href="/admin">Go to the Office page</Button></Stack></Center>
   if (!session.token()) return <Routes><Route path="*" element={<Login />} /></Routes>
@@ -81,6 +83,7 @@ export default function App() {
         <Route path="/accounts/:id" element={<Ledger />} />
         <Route path="/bank" element={<BankRec />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/users" element={me.user.role === 'admin' ? <Users /> : <Navigate to={home} replace />} />
         <Route path="/setup" element={me.user.role === 'admin' ? <CompanySetup /> : <Navigate to={home} replace />} />
         <Route path="/reports/:name?" element={<Reports />} />
         <Route path="/login" element={<Navigate to={home} replace />} />

@@ -1,0 +1,92 @@
+"""Whole-system backup, restore and reset (owner only, from Settings).
+
+A backup is one JSON file holding every row of every table, so it can be restored on this server or another one
+(e.g. local PostgreSQL <-> Neon). Restore and reset replace everything in one transaction: if anything fails,
+nothing changes."""
+import datetime
+from decimal import Decimal
+from psycopg.types.json import Jsonb
+
+FORMAT = 'msb-ledger-backup'
+VERSION = 1
+
+
+def tables(cur):
+    """All app tables, ordered so every table comes after the tables it references."""
+    names = [r['tablename'] for r in cur.execute("SELECT tablename FROM pg_tables WHERE schemaname='public' ORDER BY tablename").fetchall()]
+    deps = {n: set() for n in names}
+    for r in cur.execute("""SELECT c.conrelid::regclass::text child, c.confrelid::regclass::text parent FROM pg_constraint c
+                            JOIN pg_namespace n ON n.oid=c.connamespace WHERE c.contype='f' AND n.nspname='public'""").fetchall():
+        if r['child'] in deps and r['parent'] in deps and r['child'] != r['parent']:
+            deps[r['child']].add(r['parent'])
+    order, done = [], set()
+    while len(order) < len(names):
+        ready = [n for n in names if n not in done and deps[n] <= done]
+        if not ready: raise RuntimeError('Circular references between tables.')
+        for n in ready: order.append(n); done.add(n)
+    return order
+
+
+def _self_refs(cur, table):
+    """Columns that point back into the same table (e.g. account.parent_id): restored in a second pass."""
+    return [r['attname'] for r in cur.execute("""SELECT a.attname FROM pg_constraint c JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum = ANY(c.conkey)
+                                                 WHERE c.contype='f' AND c.conrelid=%s::regclass AND c.confrelid=c.conrelid""", (table,)).fetchall()]
+
+
+def _json(v):
+    if isinstance(v, Decimal): return str(v)
+    if isinstance(v, (datetime.date, datetime.datetime, datetime.time)): return v.isoformat()
+    if isinstance(v, datetime.timedelta): return str(v)
+    return v
+
+
+def dump(cur):
+    out = {'format': FORMAT, 'version': VERSION, 'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'tables': {}}
+    for t in tables(cur):
+        out['tables'][t] = [{k: _json(v) for k, v in r.items()} for r in cur.execute(f'SELECT * FROM "{t}" ORDER BY 1').fetchall()]
+    out['summary'] = {
+        'companies': [r['name'] for r in out['tables'].get('company', [])],
+        'logins': len(out['tables'].get('app_user', [])),
+        'documents': len(out['tables'].get('document', [])),
+    }
+    return out
+
+
+def wipe(cur):
+    names = tables(cur)
+    cur.execute('TRUNCATE ' + ', '.join(f'"{t}"' for t in names) + ' RESTART IDENTITY CASCADE')
+
+
+def load(cur, data):
+    if not isinstance(data, dict) or data.get('format') != FORMAT or not isinstance(data.get('tables'), dict):
+        raise ValueError('This is not an MSB Ledger backup file.')
+    if data.get('version') != VERSION:
+        raise ValueError(f"This backup is format version {data.get('version')}; this server reads version {VERSION}.")
+    order = tables(cur)
+    unknown = set(data['tables']) - set(order)
+    if unknown: raise ValueError(f"The backup has tables this server doesn't know: {', '.join(sorted(unknown))}.")
+    if not data['tables'].get('app_user'): raise ValueError('The backup has no logins, so nobody could sign in after restoring it.')
+    wipe(cur)
+    counts = {}
+    for t in order:
+        rows = data['tables'].get(t) or []
+        if not rows: continue
+        cols_db = {r['column_name']: r['data_type'] for r in cur.execute(
+            "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema='public' AND table_name=%s", (t,)).fetchall()}
+        cols = [c for c in rows[0] if c in cols_db]          # a backup from an older version may lack newer columns (they get defaults)
+        later = [c for c in _self_refs(cur, t) if c in cols]
+        sql = f'INSERT INTO "{t}" ({", ".join(chr(34) + c + chr(34) for c in cols)}) VALUES ({", ".join(["%s"] * len(cols))})'
+        vals = []
+        for r in rows:
+            vals.append([None if c in later else (Jsonb(r.get(c)) if cols_db[c] in ('json', 'jsonb') and r.get(c) is not None else r.get(c)) for c in cols])
+        cur.executemany(sql, vals)
+        for c in later:
+            pk = cols[0]
+            cur.executemany(f'UPDATE "{t}" SET "{c}"=%s WHERE "{pk}"=%s', [(r[c], r[pk]) for r in rows if r.get(c) is not None])
+        counts[t] = len(rows)
+    # serial ids continue after the restored rows
+    for r in cur.execute("""SELECT table_name, column_name FROM information_schema.columns
+                            WHERE table_schema='public' AND column_default LIKE 'nextval(%%'""").fetchall():
+        cur.execute(f"""SELECT setval(pg_get_serial_sequence('"{r['table_name']}"', '{r['column_name']}'),
+                        coalesce((SELECT max("{r['column_name']}") FROM "{r['table_name']}"), 0) + 1, false)""")
+    return counts

@@ -3,10 +3,12 @@
   --text-primary: #191919;
   --text-secondary: #666666;
   --grid: #ececec;
+  --axis: #bdbdbd;
   --series-1: #257de0; /* Rockwin */
   --series-2: #f47230; /* Mustawa */
 }
 body { background: #f6f7f9; color: var(--text-primary); }
+.mantine-AppShell-main { background: #f6f7f9; }
 .num { font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
 .muted { color: var(--text-secondary); }
 .clickable { cursor: pointer; }
@@ -63,3 +65,30 @@ body { background: #f6f7f9; color: var(--text-primary); }
 .pos-display { background: #0b1a12; color: #7CFC9A; padding: 12px 16px; text-align: right; font-family: 'Courier New', monospace; }
 .pos-display-total { font-size: 3rem; font-weight: 800; line-height: 1.05; font-variant-numeric: tabular-nums; color: #7CFC9A; }
 @media (max-width: 1100px) { .pos-fnbar { grid-template-columns: repeat(7, 1fr); } .pos-menu-grid { grid-template-columns: repeat(2, 160px); } }
+
+/* ---------- dark theme (switch in the header; Mantine sets data-mantine-color-scheme on <html>) ---------- */
+[data-mantine-color-scheme='dark'] {
+  --surface-1: #242424;
+  --text-primary: #e9ecef;
+  --text-secondary: #a6a7ab;
+  --grid: #3a3a3a;
+  --axis: #5c5f66;
+}
+[data-mantine-color-scheme='dark'] body, [data-mantine-color-scheme='dark'] .mantine-AppShell-main { background: #1a1b1e; }
+[data-mantine-color-scheme='dark'] .clickable:hover { background: rgba(37, 125, 224, .14); }
+[data-mantine-color-scheme='dark'] .chart-tip { background: #f1f3f5; color: #191919; }
+[data-mantine-color-scheme='dark'] .field-shell { background: #242424; }
+[data-mantine-color-scheme='dark'] .pos-root { background: #141517; }
+[data-mantine-color-scheme='dark'] .pos-tile, [data-mantine-color-scheme='dark'] .pos-right, [data-mantine-color-scheme='dark'] .pos-grid { background: #25262b; border-color: #373a40; }
+[data-mantine-color-scheme='dark'] .pos-cust, [data-mantine-color-scheme='dark'] .pos-pay { background: #2c2e33; border-color: #373a40; }
+[data-mantine-color-scheme='dark'] .pos-line { border-color: #373a40; }
+[data-mantine-color-scheme='dark'] .pos-line.sel, [data-mantine-color-scheme='dark'] .pos-row-sel td { background: rgba(37, 125, 224, .22) !important; }
+[data-mantine-color-scheme='dark'] .pos-change { background: rgba(18, 184, 134, .15); color: #63e6be; }
+[data-mantine-color-scheme='dark'] .pos-change.short { background: rgba(250, 82, 82, .15); color: #ff8787; }
+[data-mantine-color-scheme='dark'] .pos-menu { background: linear-gradient(135deg, #10201a 0%, #10211f 50%, #0f1c26 100%); }
+[data-mantine-color-scheme='dark'] .pos-menu-tile { background: #25262b; color: #c5c0ff; box-shadow: 0 2px 10px rgba(0,0,0,.4); }
+[data-mantine-color-scheme='dark'] .pos-menu-tile[style*='gradient'] { color: #2b2257; }   /* the coloured POS tile keeps dark text */
+@media print {
+  /* receipts and reports always print dark-on-white */
+  [data-mantine-color-scheme='dark'] body, [data-mantine-color-scheme='dark'] .mantine-AppShell-main { background: #fff; color: #000; }
+}

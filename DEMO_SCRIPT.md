@@ -12,7 +12,7 @@
 | `/sales` | `ali`, `siti` | Field salespeople |
 | `/pos` | `till1` | Cashier (sells for the first company set up) |
 
-1. **Company setup (2.5 min).** Open `/admin`: no sign-in page, the New Company Setup wizard opens by itself, following Peachtree's:
+1. **Start screen and company setup (2.5 min).** Open `/admin`: no sign-in page; a start screen like Peachtree's offers *Open an existing company* (backup file), *Create a new company*, *Explore a sample company*, a guided tour and *Convert from SQL Account or Peachtree*. Click the moon (top right) to show dark mode, then *Create a new company*. The wizard follows Peachtree's New Company Setup:
    - *Company*: name (for example Mustawa Sdn Bhd), business type, registration no., address. Next with an empty name is refused.
    - *Chart of accounts*: pick *Distribution company* and click *View chart of accounts*: the accounts posting needs are marked. (Also offered: copy a company's chart, or only the essentials.)
    - *Accounting method*: accrual, as in SQL Account. *Posting method*: real time (or batch: drafts first, reviewed, then posted).
@@ -27,6 +27,8 @@
 7. **POS till (1 min).** `/pos` as `till1`: *Open counter* with a float, scan or type the item code, pay *Cash* with change due, print the receipt, then *Close counter* with a note-by-note cash count.
 8. **Reports (45 s).** *Reports → Profit & loss*: sales, cost of goods sold on every sale, gross profit. *Balance sheet*: "assets = liabilities + equity". *Stock value* equals the stock account.
 9. **A second company (optional, 45 s).** Company picker → *+ Set up a new company…* → *Copy the chart of accounts from an existing company*. The picker now offers *Both companies (combined)*.
+
+10. **Running it for real (1 min).** *Users & logins* → *New login*: a cashier for the till, with role, password and which page they sign in at. *Settings → Backup & reset*: download a backup (one file with everything), restore it, or reset back to the start screen.
 
 **Tips**
 - Every dropdown is searchable: type a code or part of a name, then press Enter.

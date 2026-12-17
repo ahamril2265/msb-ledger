@@ -17,8 +17,8 @@ export function OpenCounter({ opened, defaultFloat, onClose, onOpened }: { opene
   }
   return (
     <Modal opened={opened} onClose={onClose} centered size="sm" title={<Text fw={700}>Opening balance</Text>}>
-      <Text ta="center" fw={800} size="xl" c="blue.8">{now.toLocaleDateString('en-GB')}</Text>
-      <Text ta="center" fw={700} c="blue.8" mb="md">{now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} ({now.toLocaleDateString('en-GB', { weekday: 'long' })})</Text>
+      <Text ta="center" fw={800} size="xl" c="var(--mantine-color-blue-text)">{now.toLocaleDateString('en-GB')}</Text>
+      <Text ta="center" fw={700} c="var(--mantine-color-blue-text)" mb="md">{now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} ({now.toLocaleDateString('en-GB', { weekday: 'long' })})</Text>
       <NumberInput size="xl" label="Opening balance (cash in the drawer)" min={0} decimalScale={2} thousandSeparator value={float} onChange={v => setFloat(Number(v) || 0)}
         styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />
       <SimpleGrid cols={4} spacing={6} mt="sm">{[0, 50, 100, 200].map(n => <Button key={n} variant={float === n ? 'filled' : 'light'} onClick={() => setFloat(n)}>{n}</Button>)}</SimpleGrid>

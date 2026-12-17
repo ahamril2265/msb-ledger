@@ -6,6 +6,7 @@ import { IconSearch, IconPlus, IconMinus, IconTrash, IconArrowLeft, IconLogout, 
 import { api, ok } from '../api'
 import { useApp, qty as fq } from '../app-context'
 import { CustomerSelect } from '../components/Pickers'
+import ThemeToggle from '../components/ThemeToggle'
 import { reqBadge } from './Approvals'
 
 function Shell({ title, back, children }: { title: string; back?: string; children: any }) {
@@ -17,6 +18,7 @@ function Shell({ title, back, children }: { title: string; back?: string; childr
           <Group gap={6} wrap="nowrap">{back && <ActionIcon variant="transparent" c="white" onClick={() => nav(back)} aria-label="Back"><IconArrowLeft /></ActionIcon>}
             <div><Text fw={700}>{title}</Text><Text size="xs" opacity={0.85}>{me!.user.full_name}</Text></div></Group>
           <Group gap={4} wrap="nowrap">
+            <ThemeToggle variant="transparent" />
             <Select size="xs" w={130} searchable selectFirstOptionOnChange value={companyId} allowDeselect={false} onChange={v => setCompanyId(v!)} data={me!.companies.map(c => ({ value: String(c.id), label: c.code[0] + c.code.slice(1).toLowerCase() }))} aria-label="Company" />
             <ActionIcon variant="transparent" c="white" onClick={logout} aria-label="Sign out"><IconLogout size={20} /></ActionIcon>
           </Group>
@@ -162,7 +164,7 @@ export function FieldRequest() {
         {r.lines.map((l: any) => {
           const changed = l.submitted_qty == null || Number(l.submitted_qty) !== Number(l.qty) || Number(l.submitted_price) !== Number(l.unit_price)
           return (
-            <Paper key={l.id} withBorder p="sm" radius="md" bg={changed ? 'orange.0' : undefined}>
+            <Paper key={l.id} withBorder p="sm" radius="md" bg={changed ? 'var(--mantine-color-orange-light)' : undefined}>
               <Text fw={600} size="sm">{l.description}</Text>
               <Group justify="space-between"><Text size="sm">{fq(l.qty)} {l.uom} × {money(l.unit_price)}</Text><Text fw={600}>{money(l.amount)}</Text></Group>
               {changed && <Text size="xs" c="orange.8">{l.submitted_qty == null ? 'Added by the office' : `You asked for ${fq(l.submitted_qty)} × ${money(l.submitted_price)}`}</Text>}

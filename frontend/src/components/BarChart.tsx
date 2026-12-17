@@ -43,7 +43,7 @@ export default function BarChart({ rows, money }: { rows: { month: string; compa
                 onMouseLeave={() => setTip(null)} />
             </g>)
         })}
-        <line x1={L} x2={W} y1={y(0)} y2={y(0)} stroke="#bdbdbd" strokeWidth={1} />
+        <line x1={L} x2={W} y1={y(0)} y2={y(0)} stroke="var(--axis)" strokeWidth={1} />
       </svg>
       {tip && <div className="chart-tip" style={{ left: tip.x, top: tip.y }}>
         <div style={{ fontWeight: 600, marginBottom: 2 }}>{label(tip.m)}</div>

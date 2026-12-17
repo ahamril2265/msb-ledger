@@ -880,7 +880,31 @@ def t_setup():
     check('combined view works with more than two companies', d.status_code == 200, d.text[:200])
 
 
-ORDER = [t_auth, t_roles, t_masters, t_chain, t_sales, t_receipts, t_purchase, t_journal, t_drafts, t_lock, t_requests, t_separation, t_validation, t_reports, t_bank, t_backlog, t_copy, t_pos, t_reimport, t_setup]
+@area('21. Backup & restore round trip (large data)')
+def t_backup():
+    import backup
+    with tx() as cur:
+        data = backup.dump(cur)
+        before = {t: len(r) for t, r in data['tables'].items()}
+        sums = one(cur, "SELECT sum(debit) d, sum(credit) c, count(*) n FROM gl_entry")
+    check('backup holds every table', set(before) >= {'company', 'document', 'gl_entry', 'stock_move', 'app_user'}, list(before))
+    import json
+    data = json.loads(json.dumps(data))          # exactly what goes through the download file
+    with tx() as cur:
+        backup.load(cur, data)
+    with tx() as cur:
+        after = {t: one(cur, f'SELECT count(*) n FROM "{t}"')['n'] for t in before}
+        sums2 = one(cur, "SELECT sum(debit) d, sum(credit) c, count(*) n FROM gl_entry")
+        parents = one(cur, "SELECT count(*) n FROM account WHERE parent_id IS NOT NULL")['n']
+    check('every row restored', before == after, {t: (before[t], after[t]) for t in before if before[t] != after[t]})
+    check('ledger totals identical after restore', sums == sums2, (sums, sums2))
+    check('customer and supplier sub-accounts keep their parent', parents > 0)
+    for u in list(H): H[u] = login(u)
+    r = new_doc('owner', {'doc_type': 'JE', 'post': True, 'lines': [{'account_id': acct('ROCKWIN', 'CASH'), 'debit': 1}, {'account_id': acct('ROCKWIN', 'BANK'), 'credit': 1}]})
+    check('posting works after restore (ids continue)', r.status_code == 200, r.text)
+
+
+ORDER = [t_auth, t_roles, t_masters, t_chain, t_sales, t_receipts, t_purchase, t_journal, t_drafts, t_lock, t_requests, t_separation, t_validation, t_reports, t_bank, t_backlog, t_copy, t_pos, t_reimport, t_setup, t_backup]
 
 if __name__ == '__main__':
     setup()

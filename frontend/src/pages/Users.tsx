@@ -1,0 +1,82 @@
+import { useEffect, useState } from 'react'
+import { Alert, Badge, Button, Group, Modal, Paper, PasswordInput, Select, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
+import { IconPlus, IconUserCheck } from '@tabler/icons-react'
+import { api, ok } from '../api'
+import { useApp } from '../app-context'
+
+interface User { id: number; username: string; full_name: string; role: string; active: boolean }
+interface Data { users: User[]; roles: Record<string, string>; portals: Record<string, string[]> }
+const PAGE_NAME: Record<string, string> = { admin: 'Office (/admin)', sales: 'Field sales (/sales)', pos: 'POS till (/pos)' }
+const ROLE_ABOUT: Record<string, string> = {
+  admin: 'Everything, including logins, backup and company setup.',
+  bookkeeper: 'All accounting, sales, stock and reports.',
+  sales: 'Quotations, orders, invoices, cash sales, receipts.',
+  store: 'Stock, goods received, deliveries, purchase orders.',
+  field_sales: 'Phone page: check stock and prices, submit orders for approval.',
+  cashier: 'POS till only: sell, take payment, open and close the counter.',
+}
+const roleColor: Record<string, string> = { admin: 'red', bookkeeper: 'violet', sales: 'blue', store: 'teal', field_sales: 'orange', cashier: 'cyan' }
+
+/** Owner only: create employee logins, change their role, reset passwords, switch logins off. */
+export default function Users() {
+  const { me } = useApp()
+  const [d, setD] = useState<Data | null>(null); const [edit, setEdit] = useState<(User & { password?: string; isNew?: boolean }) | null>(null)
+  const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
+  const load = () => api<Data>('/users').then(setD)
+  useEffect(() => { load() }, [])
+  if (!d) return null
+  const roles = Object.entries(d.roles).map(([value, label]) => ({ value, label }))
+  const open = (u?: User) => { setErr(''); setEdit(u ? { ...u, password: '' } : { id: 0, username: '', full_name: '', role: 'sales', active: true, password: '', isNew: true }) }
+  const save = async () => {
+    const e = edit!
+    if (e.isNew && !/^[a-z0-9._-]{3,30}$/.test(e.username.trim().toLowerCase())) return setErr('Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.')
+    if ((e.isNew || e.password) && (e.password || '').length < 8) return setErr('Password: at least 8 characters.')
+    setBusy(true)
+    try {
+      if (e.isNew) await api('/users', { body: { username: e.username.trim().toLowerCase(), full_name: e.full_name, role: e.role, password: e.password } })
+      else await api(`/users/${e.id}`, { method: 'PUT', body: { full_name: e.full_name, role: e.role, active: e.active, password: e.password || null } })
+      ok(e.isNew ? `Login ${e.username.trim().toLowerCase()} created` : 'Saved'); setEdit(null); load()
+    } catch (x: any) { setErr(x.message) } finally { setBusy(false) }
+  }
+  const self = edit && edit.id === me!.user.id
+  return (
+    <>
+      <Group justify="space-between" mb="md"><div><Title order={2}>Users & logins</Title>
+        <Text c="dimmed" size="sm">Create a login for each employee. The role decides which page they use and what they can do.</Text></div>
+        <Button leftSection={<IconPlus size={16} />} onClick={() => open()}>New login</Button></Group>
+      <Paper withBorder radius="md">
+        <Table.ScrollContainer minWidth={860}>
+          <Table highlightOnHover verticalSpacing="sm">
+            <Table.Thead><Table.Tr><Table.Th>Name</Table.Th><Table.Th>Username</Table.Th><Table.Th>Role</Table.Th><Table.Th>Signs in at</Table.Th><Table.Th>Status</Table.Th></Table.Tr></Table.Thead>
+            <Table.Tbody>{d.users.map(u => (
+              <Table.Tr key={u.id} className="clickable" onClick={() => open(u)} style={{ opacity: u.active ? 1 : 0.55 }}>
+                <Table.Td><Text fw={600}>{u.full_name}{u.id === me!.user.id && <Text span c="dimmed" size="sm"> (you)</Text>}</Text></Table.Td>
+                <Table.Td>{u.username}</Table.Td>
+                <Table.Td><Badge variant="light" color={roleColor[u.role]} style={{ overflow: "visible" }}>{d.roles[u.role]}</Badge></Table.Td>
+                <Table.Td><Text size="sm">{d.portals[u.role]?.map(p => PAGE_NAME[p]).join(', ')}</Text></Table.Td>
+                <Table.Td>{u.active ? <Badge color="teal" variant="light">Active</Badge> : <Badge color="gray" variant="light">Switched off</Badge>}</Table.Td>
+              </Table.Tr>))}</Table.Tbody>
+          </Table>
+        </Table.ScrollContainer>
+      </Paper>
+      <Text size="xs" c="dimmed" mt="xs">Switched-off logins can't sign in, and anyone signed in with one is signed out at their next click. Their past documents keep their name.</Text>
+
+      <Modal opened={!!edit} onClose={() => setEdit(null)} title={edit?.isNew ? 'New login' : `Edit ${edit?.username}`}>
+        {edit && <Stack>
+          <TextInput label="Full name" required value={edit.full_name} onChange={e => setEdit({ ...edit, full_name: e.currentTarget.value })} data-autofocus />
+          {edit.isNew && <TextInput label="Username" required description="What they type to sign in. No spaces." value={edit.username} onChange={e => setEdit({ ...edit, username: e.currentTarget.value })} autoComplete="off" />}
+          <Select label="Role" data={roles} value={edit.role} onChange={v => setEdit({ ...edit, role: v! })} allowDeselect={false} disabled={!!self}
+            description={`${ROLE_ABOUT[edit.role]} Signs in at ${d.portals[edit.role]?.map(p => PAGE_NAME[p]).join(', ')}.`} />
+          <PasswordInput label={edit.isNew ? 'Password' : 'New password'} required={edit.isNew} autoComplete="new-password"
+            description={edit.isNew ? 'At least 8 characters. Give it to them privately; they can change it from their own menu.' : 'Leave empty to keep their current password.'}
+            value={edit.password} onChange={e => setEdit({ ...edit, password: e.currentTarget.value })} />
+          {!edit.isNew && <Switch label="Login active" checked={edit.active} disabled={!!self} onChange={e => setEdit({ ...edit, active: e.currentTarget.checked })}
+            description={self ? "You can't switch off your own login." : 'Switch off when someone leaves. Nothing is deleted.'} />}
+          {self && <Alert color="gray" variant="light" icon={<IconUserCheck size={18} />}>This is your own login. Change your password from the menu under your name.</Alert>}
+          {err && <Alert color="red">{err}</Alert>}
+          <Group justify="flex-end"><Button variant="default" onClick={() => setEdit(null)}>Cancel</Button><Button loading={busy} onClick={save}>{edit.isNew ? 'Create login' : 'Save'}</Button></Group>
+        </Stack>}
+      </Modal>
+    </>
+  )
+}

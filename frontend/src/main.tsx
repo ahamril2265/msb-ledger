@@ -1,6 +1,6 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { MantineProvider, createTheme } from '@mantine/core'
+import { MantineProvider, createTheme, localStorageColorSchemeManager } from '@mantine/core'
 import { Notifications } from '@mantine/notifications'
 import { BrowserRouter } from 'react-router-dom'
 import '@mantine/core/styles.css'
@@ -22,9 +22,12 @@ const theme = createTheme({
   },
 })
 
+// light / dark choice is kept in this browser and shared by /admin, /sales and /pos
+const colorSchemeManager = localStorageColorSchemeManager({ key: 'msb.color-scheme' })
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <MantineProvider theme={theme} defaultColorScheme="light">
+    <MantineProvider theme={theme} defaultColorScheme="light" colorSchemeManager={colorSchemeManager}>
       <Notifications position="top-right" />
       {PORTAL ? <BrowserRouter basename={'/' + PORTAL}>
         <AppProvider>

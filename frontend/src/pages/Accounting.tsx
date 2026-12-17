@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Alert, Badge, Button, Checkbox, Grid, Group, NumberInput, Paper, Table, Text, TextInput, Title, Stack, Select, Modal } from '@mantine/core'
+import { Alert, Badge, Button, Checkbox, FileInput, Grid, Group, NumberInput, Paper, Table, Text, TextInput, Title, Stack, Select, Modal } from '@mantine/core'
+import { notifications } from '@mantine/notifications'
+const notifyErr = (message: string) => notifications.show({ color: 'red', title: 'Not done', message })
 import { DateInput } from '@mantine/dates'
-import { IconBuildingPlus, IconLock, IconLockOpen, IconRefresh } from '@tabler/icons-react'
-import { api, ok } from '../api'
+import { IconBuildingPlus, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { api, ok, session } from '../api'
 import { codeFirstFilter } from '../components/Pickers'
 import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
 
@@ -96,6 +98,90 @@ export function BankRec() {
   )
 }
 
+/** Owner only: download everything as one file, restore from such a file, or wipe the system back to first-time setup. */
+function BackupReset() {
+  const [busy, setBusy] = useState(''); const [file, setFile] = useState<any>(null); const [fileErr, setFileErr] = useState('')
+  const [resetOpen, setResetOpen] = useState(false); const [typed, setTyped] = useState('')
+  const download = async () => {
+    setBusy('backup')
+    try {
+      const r = await fetch('/api/admin/backup', { headers: { Authorization: 'Bearer ' + session.token(), 'X-Client': 'msb-2' } })
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Backup failed.')
+      const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || 'msb-ledger-backup.json'
+      const url = URL.createObjectURL(await r.blob()); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url)
+      ok('Backup downloaded')
+    } catch (e: any) { notifyErr(e.message) } finally { setBusy('') }
+  }
+  const pick = async (f: File | null) => {
+    setFileErr(''); setFile(null); if (!f) return
+    try {
+      const d = JSON.parse(await f.text())
+      if (d.format !== 'msb-ledger-backup') throw new Error()
+      setFile({ name: f.name, data: d })
+    } catch { setFileErr('This is not an MSB Ledger backup file.') }
+  }
+  const restore = async () => {
+    setBusy('restore')
+    try {
+      await api('/admin/restore', { body: file.data })
+      session.setToken(null); window.location.href = '/admin/login?restored=1'
+    } finally { setBusy('') }
+  }
+  const reset = async () => {
+    setBusy('reset')
+    try { await api('/admin/reset', { body: { confirm: typed } }); session.setToken(null); window.location.href = '/admin' } finally { setBusy('') }
+  }
+  const sm = file?.data.summary
+  return (
+    <Paper withBorder radius="md" p="md">
+      <Text fw={700} mb={4}>Backup & reset</Text>
+      <Text size="sm" c="dimmed" mb="md">A backup is one file with everything: all companies, documents, settings and logins. Keep it somewhere safe; it contains your business data.</Text>
+      <Grid>
+        <Grid.Col span={{ base: 12, md: 4 }}>
+          <Stack gap="xs" h="100%"><Text fw={600} size="sm">Download a backup</Text>
+            <Text size="sm" c="dimmed">Take one before a big change, at month-end, and before a reset.</Text>
+            <Button mt="auto" leftSection={<IconDatabaseExport size={16} />} loading={busy === 'backup'} onClick={download}>Download backup</Button></Stack>
+        </Grid.Col>
+        <Grid.Col span={{ base: 12, md: 4 }}>
+          <Stack gap="xs" h="100%"><Text fw={600} size="sm">Restore from a backup</Text>
+            <Text size="sm" c="dimmed">Replaces everything here with the backup. Everyone signs in again afterwards.</Text>
+            <FileInput mt="auto" placeholder="Choose backup file (.json)" accept="application/json,.json" leftSection={<IconDatabaseImport size={16} />} onChange={pick} error={fileErr || undefined} clearable /></Stack>
+        </Grid.Col>
+        <Grid.Col span={{ base: 12, md: 4 }}>
+          <Stack gap="xs" h="100%"><Text fw={600} size="sm">Reset the system</Text>
+            <Text size="sm" c="dimmed">Deletes everything, including all logins. The next visit starts the first-time company setup.</Text>
+            <Button mt="auto" color="red" variant="light" leftSection={<IconTrash size={16} />} onClick={() => { setTyped(''); setResetOpen(true) }}>Reset everything…</Button></Stack>
+        </Grid.Col>
+      </Grid>
+
+      <Modal opened={!!file} onClose={() => setFile(null)} title="Restore this backup?">
+        {sm && <Stack>
+          <Table withRowBorders={false} verticalSpacing={2}><Table.Tbody>
+            <Table.Tr><Table.Td c="dimmed">File</Table.Td><Table.Td>{file.name}</Table.Td></Table.Tr>
+            <Table.Tr><Table.Td c="dimmed">Made</Table.Td><Table.Td>{new Date(file.data.created_at).toLocaleString()}</Table.Td></Table.Tr>
+            <Table.Tr><Table.Td c="dimmed">Companies</Table.Td><Table.Td>{sm.companies.join(', ') || 'none'}</Table.Td></Table.Tr>
+            <Table.Tr><Table.Td c="dimmed">Documents</Table.Td><Table.Td>{sm.documents}</Table.Td></Table.Tr>
+            <Table.Tr><Table.Td c="dimmed">Logins</Table.Td><Table.Td>{sm.logins}</Table.Td></Table.Tr>
+          </Table.Tbody></Table>
+          <Alert color="orange">Everything currently in MSB Ledger is replaced by this backup. Anything entered since it was made is lost. Download a backup of the current data first if you may need it.</Alert>
+          <Group justify="space-between"><Button variant="subtle" onClick={download} loading={busy === 'backup'}>Back up current data first</Button>
+            <Group><Button variant="default" onClick={() => setFile(null)}>Cancel</Button><Button color="orange" loading={busy === 'restore'} onClick={restore}>Restore</Button></Group></Group>
+        </Stack>}
+      </Modal>
+
+      <Modal opened={resetOpen} onClose={() => setResetOpen(false)} title="Reset everything?">
+        <Stack>
+          <Alert color="red">This deletes <b>all companies, documents, stock, settings and logins</b>, including yours. It cannot be undone except by restoring a backup. The next visit starts the first-time setup.</Alert>
+          <Button variant="light" leftSection={<IconDatabaseExport size={16} />} loading={busy === 'backup'} onClick={download}>Download a backup first</Button>
+          <TextInput label="Type RESET to confirm" value={typed} onChange={e => setTyped(e.currentTarget.value)} autoComplete="off" />
+          <Group justify="flex-end"><Button variant="default" onClick={() => setResetOpen(false)}>Cancel</Button>
+            <Button color="red" disabled={typed !== 'RESET'} loading={busy === 'reset'} onClick={reset}>Delete everything</Button></Group>
+        </Stack>
+      </Modal>
+    </Paper>
+  )
+}
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 /** Company details and defaults from the New Company Setup wizard; the owner can change them here. */
@@ -166,6 +252,7 @@ export function Settings() {
               <Button onClick={async () => { await api('/company/settings', { method: 'PUT', body: { currency_symbol: sym } }); ok('Saved'); reload() }}>Save</Button></Group>
           </Paper>
         </Grid.Col>
+        {me!.user.role === 'admin' && <Grid.Col span={12}><BackupReset /></Grid.Col>}
         {['SQL Account', 'Peachtree'].some(x => company.source_system?.startsWith(x)) && <Grid.Col span={12}>
           <Paper withBorder radius="md" p="md">
             <Text fw={700} mb="xs">Data from the old system</Text>

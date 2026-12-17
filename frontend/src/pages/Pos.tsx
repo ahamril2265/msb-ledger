@@ -8,6 +8,7 @@ import {
 import { api, ok } from '../api'
 import { useApp, qty as fq } from '../app-context'
 import { CustomerSelect } from '../components/Pickers'
+import ThemeToggle from '../components/ThemeToggle'
 import { OpenCounter, CashMove, CloseCounter, ZReport } from '../components/PosShift'
 
 interface Line { key: number; item: any; uom: string; rate: number; price: number; listPrice: number; qty: number; discount: number }
@@ -134,6 +135,7 @@ export default function Pos() {
         <Badge color={shift ? 'teal' : 'red'} variant="filled">{shift ? `OPEN · ${shift.shift_no}` : "CLOSED"}</Badge>
       </Group>
       <Group gap="md" wrap="nowrap">
+        <ThemeToggle variant="subtle" />
         <div style={{ textAlign: 'right' }}><Text size="sm" fw={600}>{me!.user.full_name}</Text>
           <Text size="xs" c="gray.4">{clock.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })} {clock.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</Text></div>
         {view === 'till' && <Button size="xs" variant="light" color="gray" leftSection={<IconHome size={16} />} onClick={() => setView('menu')}>Menu</Button>}
@@ -421,7 +423,7 @@ function Products({ opened, items, query, onClose, onPick, money }: { opened: bo
           const noPrice = !(Number(u.price) > 0)
           return <UnstyledButton key={it.id} className="pos-tile" style={noPrice ? { opacity: 0.5 } : undefined} onClick={() => { onPick(it); if (!noPrice) ok(`${it.code} added`) }}>
             <Text size="sm" fw={600} lineClamp={2} lh={1.25}>{it.description}</Text><Text size="xs" c="dimmed">{it.code}</Text>
-            <Group justify="space-between" mt="auto" wrap="nowrap">{noPrice ? <Text size="sm" c="orange.8" fw={600}>No price</Text> : <Text fw={800} c="blue.8">{money(u.price)}<Text span size="xs" c="dimmed" fw={500}> /{u.uom}</Text></Text>}
+            <Group justify="space-between" mt="auto" wrap="nowrap">{noPrice ? <Text size="sm" c="orange.8" fw={600}>No price</Text> : <Text fw={800} c="var(--mantine-color-blue-text)">{money(u.price)}<Text span size="xs" c="dimmed" fw={500}> /{u.uom}</Text></Text>}
               <Badge size="xs" variant="light" color={Number(it.qty_on_hand) <= 0 ? 'red' : 'teal'}>{fq(it.qty_on_hand)}</Badge></Group>
           </UnstyledButton>
         })}

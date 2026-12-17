@@ -77,7 +77,7 @@ export function ApprovalReview() {
             <Table verticalSpacing={6}>
               <Table.Thead><Table.Tr><Table.Th>Item</Table.Th><Table.Th className="num">In stock</Table.Th><Table.Th w={120} className="num">Qty</Table.Th><Table.Th w={130} className="num">Price</Table.Th><Table.Th className="num">Amount</Table.Th><Table.Th w={36} /></Table.Tr></Table.Thead>
               <Table.Tbody>{lines.map((l, i) => (
-                <Table.Tr key={i} style={editable && changed(l) ? { background: '#fff7ed' } : undefined}>
+                <Table.Tr key={i} style={editable && changed(l) ? { background: 'var(--mantine-color-orange-light)' } : undefined}>
                   <Table.Td><Text fw={600} size="sm">{l.item_code}</Text><Text size="xs" c="dimmed">{l.description}</Text>
                     {changed(l) && <Text size="xs" c="orange.8">{l.submitted_qty == null ? 'Added by reviewer' : `Salesperson asked: ${fq(l.submitted_qty)} @ ${money(l.submitted_price, { symbol: false })}`}</Text>}</Table.Td>
                   <Table.Td className="num"><Text size="sm" c={Number(l.qty_on_hand) < l.qty * Number(l.uom_rate || 1) ? 'red' : undefined}>{fq(l.qty_on_hand)} {l.base_uom}</Text></Table.Td>

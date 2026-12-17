@@ -26,7 +26,7 @@ Pick one.
 $env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes
 ```
-Run it again any time to reset to an empty system.
+Run it again any time to reset to an empty system. Once set up, the owner can also do this from the site: *Settings → Backup & reset → Reset everything* (take a backup first).
 
 **Sample data instead:** the same command without `--empty` fills Neon with two companies of made-up customers, products and three months of activity (takes about 25 minutes over the internet).
 

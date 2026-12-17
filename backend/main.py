@@ -49,6 +49,17 @@ async def rule_error(_, e: Rule):
     return JSONResponse({'detail': str(e)}, status_code=400)
 
 
+# ---------------- stale browser copies ----------------
+@app.middleware('http')
+async def clear_stale_copies(request: Request, call_next):
+    """Early versions of the page were sent without cache rules, so some browsers kept them for months. Current pages send
+    X-Client on every API call; a call without it comes from such an old copy, so tell that browser to drop its cache."""
+    response = await call_next(request)
+    if request.url.path.startswith('/api/') and not request.headers.get('x-client'):
+        response.headers['Clear-Site-Data'] = '"cache"'
+    return response
+
+
 # ---------------- schema upgrades ----------------
 _SCHEMA_OK = False
 
@@ -1164,6 +1175,175 @@ def put_profile(b: CompanyProfile, c: Ctx = Depends(company)):
         if one(cur, "SELECT 1 FROM company WHERE lower(name)=lower(%s) AND id<>%s", v['name'], c.cid): raise Rule('Another company already has that name.')
         cur.execute(f"UPDATE company SET {', '.join(k + '=%s' for k in v)} WHERE id=%s", (*v.values(), c.cid))
         engine.audit(cur, c.cid, c.user['id'], 'company', c.cid, 'profile', {})
+    return {'ok': True}
+
+
+# ---------------- employee logins (owner) ----------------
+ROLE_NAMES = {'admin': 'Owner / admin', 'bookkeeper': 'Bookkeeper', 'sales': 'Counter sales', 'store': 'Storekeeper',
+              'field_sales': 'Field salesperson', 'cashier': 'Cashier (POS)'}
+
+
+def _owner(c: Ctx):
+    if c.role != 'admin': raise HTTPException(403, 'Only the owner can do this.')
+
+
+def _check_login(username, password=None):
+    if not re.fullmatch(r'[a-z0-9._-]{3,30}', username): raise Rule('Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.')
+    if password is not None:
+        if len(password) < 8: raise Rule('Password: at least 8 characters.')
+        if password.lower() in (username, 'password', '12345678'): raise Rule('Choose a harder password.')
+
+
+class NewUser(BaseModel):
+    username: str
+    full_name: str
+    role: str
+    password: str
+
+
+class EditUser(BaseModel):
+    full_name: str
+    role: str
+    active: bool = True
+    password: Optional[str] = None       # set only to reset their password
+
+
+@app.get('/api/users')
+def list_users(c: Ctx = Depends(ctx)):
+    _owner(c)
+    with tx() as cur:
+        rows = all_(cur, "SELECT id, username, full_name, role, active FROM app_user ORDER BY active DESC, role, username")
+    return {'users': rows, 'roles': ROLE_NAMES, 'portals': {r: [p for p, roles in PORTALS.items() if r in roles] for r in ROLE_NAMES}}
+
+
+@app.post('/api/users')
+def add_user(b: NewUser, c: Ctx = Depends(ctx)):
+    _owner(c)
+    u = b.username.strip().lower()
+    _check_login(u, b.password)
+    if b.role not in ROLE_NAMES: raise Rule('Choose a role.')
+    if not b.full_name.strip(): raise Rule("Enter the person's name.")
+    with tx() as cur:
+        if one(cur, "SELECT 1 FROM app_user WHERE username=%s", u): raise Rule(f'The username "{u}" is already taken.')
+        uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s) RETURNING id",
+                  u, b.full_name.strip(), b.role, bcrypt.hashpw(b.password.encode(), bcrypt.gensalt()).decode())['id']
+        engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'create', {'username': u, 'role': b.role})
+    return {'id': uid}
+
+
+@app.put('/api/users/{uid}')
+def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
+    _owner(c)
+    if b.role not in ROLE_NAMES: raise Rule('Choose a role.')
+    if not b.full_name.strip(): raise Rule("Enter the person's name.")
+    with tx() as cur:
+        u = one(cur, "SELECT * FROM app_user WHERE id=%s", uid)
+        if not u: raise HTTPException(404)
+        if b.password: _check_login(u['username'], b.password)
+        if uid == c.user['id'] and (b.role != 'admin' or not b.active):
+            raise Rule("You can't remove your own owner access or switch off your own login.")
+        if u['role'] == 'admin' and (b.role != 'admin' or not b.active) and \
+                one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active AND id<>%s", uid)['n'] == 0:
+            raise Rule('There must always be at least one active owner login.')
+        cur.execute("UPDATE app_user SET full_name=%s, role=%s, active=%s WHERE id=%s", (b.full_name.strip(), b.role, b.active, uid))
+        if b.password:
+            cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.password.encode(), bcrypt.gensalt()).decode(), uid))
+        engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'edit', {'role': b.role, 'active': b.active, 'password_reset': bool(b.password)})
+    return {'ok': True}
+
+
+class MyPassword(BaseModel):
+    current: str
+    new: str
+
+
+@app.put('/api/me/password')
+def change_my_password(b: MyPassword, c: Ctx = Depends(ctx)):
+    with tx() as cur:
+        u = one(cur, "SELECT * FROM app_user WHERE id=%s", c.user['id'])
+        if not bcrypt.checkpw(b.current.encode(), u['password_hash'].encode()): raise Rule('Your current password is wrong.')
+        _check_login(u['username'], b.new)
+        cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.new.encode(), bcrypt.gensalt()).decode(), u['id']))
+    return {'ok': True}
+
+
+# ---------------- backup, restore, reset (owner) ----------------
+@app.get('/api/admin/backup')
+def download_backup(c: Ctx = Depends(ctx)):
+    import backup, json
+    _owner(c)
+    with tx() as cur:
+        data = backup.dump(cur)
+        engine.audit(cur, c.cid, c.user['id'], 'system', 0, 'backup', data['summary'])
+    name = f"msb-ledger-backup-{datetime.datetime.now().strftime('%Y-%m-%d-%H%M')}.json"
+    return Response(json.dumps(data, separators=(',', ':')), media_type='application/json',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"', 'Cache-Control': 'no-store'})
+
+
+@app.post('/api/admin/restore')
+async def restore_backup(request: Request, c: Ctx = Depends(ctx)):
+    import backup
+    _owner(c)
+    try:
+        data = await request.json()
+    except Exception:
+        raise Rule('This is not an MSB Ledger backup file.')
+    try:
+        with tx() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(724003)")
+            counts = backup.load(cur, data)
+    except ValueError as e:
+        raise Rule(str(e))
+    return {'ok': True, 'restored': counts, 'summary': data.get('summary'), 'created_at': data.get('created_at')}
+
+
+def _first_run_load(data):
+    """Start screen on an empty system: load a backup (or the bundled sample) without signing in. Refused once any login exists."""
+    import backup
+    try:
+        with tx() as cur:
+            cur.execute("SELECT pg_advisory_xact_lock(724002)")
+            if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
+            counts = backup.load(cur, data)
+    except ValueError as e:
+        raise Rule(str(e))
+    return {'ok': True, 'restored': counts, 'summary': data.get('summary')}
+
+
+@app.post('/api/setup/restore')
+async def first_run_restore(request: Request):
+    """Start screen: "Open an existing company" from a backup file."""
+    ensure_schema()
+    try:
+        data = await request.json()
+    except Exception:
+        raise Rule('This is not an MSB Ledger backup file.')
+    return _first_run_load(data)
+
+
+@app.post('/api/setup/sample')
+def first_run_sample():
+    """Start screen: "Explore a sample company": two made-up companies with three months of activity (logins use demo123)."""
+    import gzip, json
+    ensure_schema()
+    with gzip.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample', 'sample_company.json.gz')) as fh:
+        data = json.load(fh)
+    return _first_run_load(data)
+
+
+class ResetIn(BaseModel):
+    confirm: str
+
+
+@app.post('/api/admin/reset')
+def reset_system(b: ResetIn, c: Ctx = Depends(ctx)):
+    """Deletes everything (companies, documents, logins). The next visit runs the first-time setup again."""
+    import backup
+    _owner(c)
+    if b.confirm.strip() != 'RESET': raise Rule('Type RESET in capitals to confirm.')
+    with tx() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(724003)")
+        backup.wipe(cur)
     return {'ok': True}
 
 

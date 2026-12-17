@@ -9,6 +9,7 @@ import {
   IconScale, IconSend, IconTruck, IconTool, IconBuildingFactory2, IconBackhoe, IconBriefcase, IconUserShield,
 } from '@tabler/icons-react'
 import { api, ok, session } from '../api'
+import ThemeToggle from '../components/ThemeToggle'
 import { useApp } from '../app-context'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -164,7 +165,7 @@ export default function CompanySetup({ firstRun = false, onSignedIn }: { firstRu
           <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
             {opt.templates.map(t => { const I = INDUSTRY_ICON[t.key] || IconBuildingStore; const on = f.industry === t.key; return (
               <UnstyledButton key={t.key} onClick={() => set({ industry: t.key })} aria-pressed={on}>
-                <Paper withBorder p="sm" radius="md" style={{ borderColor: on ? 'var(--mantine-color-blue-6)' : undefined, borderWidth: on ? 2 : 1, background: on ? 'var(--mantine-color-blue-0)' : undefined, height: '100%' }}>
+                <Paper withBorder p="sm" radius="md" style={{ borderColor: on ? 'var(--mantine-color-blue-6)' : undefined, borderWidth: on ? 2 : 1, background: on ? 'var(--mantine-color-blue-light)' : undefined, height: '100%' }}>
                   <Group gap="xs" mb={4} wrap="nowrap"><I size={20} /><Text fw={600}>{t.name}</Text></Group><Text size="sm" c="dimmed">{t.about}</Text>
                 </Paper>
               </UnstyledButton>) })}
@@ -258,7 +259,7 @@ export default function CompanySetup({ firstRun = false, onSignedIn }: { firstRu
 
   return (
     <Stack maw={1000} mx="auto">
-      <Group justify="space-between"><Title order={2}>New Company Setup</Title>{!first && !firstRun && <Button variant="subtle" onClick={() => nav(-1)}>Cancel</Button>}</Group>
+      <Group justify="space-between"><Title order={2}>New Company Setup</Title><Group gap="xs">{firstRun && <ThemeToggle />}{!first && !firstRun && <Button variant="subtle" onClick={() => nav(-1)}>Cancel</Button>}</Group></Group>
       <Stepper active={step} onStepClick={i => i < step && setStep(i)} size="xs" allowNextStepsSelect={false} wrap>
         {steps.map(s => <Stepper.Step key={s.label} label={s.label} />)}
       </Stepper>

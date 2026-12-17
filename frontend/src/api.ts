@@ -22,7 +22,7 @@ export const session = {
 export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s } }
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: any; company?: string; quiet?: boolean } = {}): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Client': 'msb-2' }   // see clear_stale_copies in main.py
   const t = session.token()
   if (t) headers.Authorization = 'Bearer ' + t
   const c = opts.company ?? session.company()
