@@ -21,14 +21,21 @@ The commands below use `$env:...` for one-off runs. Putting the same values in `
 ## 2. Load the data into Neon (on the office PC)
 Pick one.
 
-**A. Copy everything from this PC** (the imported data plus everything entered so far):
+**For the demo / judges: sample data only (recommended).** Wipes Neon and fills it with the two company names plus made-up customers, products and three months of activity. No real company data.
+```powershell
+$env:DATABASE_URL = "<direct connection string>"
+cd E:\MSB\msb-ledger\backend; python seed_sample.py --yes
+```
+Run it again any time to reset the demo.
+
+**A. Copy everything from this PC** (real data: not for the demo) (the imported data plus everything entered so far):
 ```powershell
 $env:NEON_URL = "<direct connection string>"
 powershell -ExecutionPolicy Bypass -File E:\MSB\msb-ledger\scripts\push_to_neon.ps1
 ```
 This replaces the MSB Ledger tables in Neon with the local copy.
 
-**B. Start fresh in Neon** (import from the old systems, no demo activity):
+**B. Import the real books fresh** (not for the demo):
 ```powershell
 $env:DATABASE_URL = "<direct connection string>"
 cd E:\MSB\msb-ledger\backend; python setup_db.py --reset; python copy_company.py ROCKWIN MUSTAWA

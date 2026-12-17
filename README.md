@@ -63,8 +63,8 @@ The company data files and the database (`data/`) are not in git. A fresh clone 
 - Checks: `python test_engine.py` posts every document type in a rolled-back transaction and asserts the ledger balances, the stock value equals the stock account, locks hold, and so on.
 
 ## Things to know
-- **Rockwin's opening balances** from SQL Account don't balance by **B$ 506,151.82** (old receivable invoices brought in without their sales, plus one-sided opening entries). That amount sits in *Opening Balance Suspense* for the accountant to review.
-- **Mustawa's Peachtree file** has customer-list balances (324k) that disagree with its customer ledger accounts (760k). MSB Ledger uses the ledger accounts, following SQL Account's rule that a customer's balance *is* their account.
+- **Sample data:** the demo database holds only the two company names plus made-up customers, suppliers, products and transactions (`backend/seed_sample.py`). Nothing from the companies' real books is in it.
+- **When importing real books:** if the old system's opening balances don't balance, the difference goes to *Opening Balance Suspense* for the accountant to review, never hidden. A customer's balance is always their ledger account (SQL Account's rule), even where the old system's customer list disagrees.
 - Past transactions come in as **opening balances**, not every old document. Payments against them reduce the balance and show as "brought forward" in ageing.
 - **Rockwin's items, stock, customers and suppliers are copied into Mustawa** (`python copy_company.py ROCKWIN MUSTAWA`, or the owner's `/api/admin/copy/ROCKWIN/MUSTAWA`). Stock arrives at Rockwin's cost on one *Stock Transfer In* document, credited to *Due to Rockwin*. Same codes are merged. Safe to re-run. Rockwin itself is unchanged.
 - The till company is set by `MSB_POS_COMPANY` (default `MUSTAWA`).

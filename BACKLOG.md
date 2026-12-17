@@ -4,14 +4,14 @@ All three items below were **implemented on 16 Dec 2026** and are covered by tes
 
 ## 1. Search in every dropdown, including by code / ID (done)
 **Today:**
-- Customer, supplier and item pickers already search, on the server, by **name or code** (e.g. `A1207`, `A1013`).
+- Customer, supplier and item pickers already search, on the server, by **name or code** (e.g. `RC001`, `SB1013`).
 - The account picker searches by code and name, but in the browser only.
 - These dropdowns can't be searched at all: unit of measure, company switcher, bank/cash account on receipts and payments, and the report filters.
 
 **To do:**
 - Make every dropdown typeable and searchable.
 - Search by the unique code in every picker: customer code, supplier code, item code, account code. Also by document number where a document is picked, and by barcode in item pickers (barcode already works in the item list and the scan box, not inside the picker).
-- Show the code in front of the name in every option (e.g. `A1207 · ORBIT SUPER MARKET`), so what you type is visible in the result.
+- Show the code in front of the name in every option (e.g. `RC001 · Kedai Runcit Sinar Baru`), so what you type is visible in the result.
 - An exact code match goes to the top of the results, so typing a full code selects it with Enter.
 - Keyboard: type → arrow keys → Enter, without the mouse.
 

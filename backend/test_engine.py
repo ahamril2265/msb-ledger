@@ -39,13 +39,13 @@ def run():
         A = lambda s: engine.acct(cur, cid, s)
         cust = one(cur, "SELECT id, account_id FROM customer WHERE company_id=%s ORDER BY id LIMIT 1", cid)
         supp = one(cur, "SELECT id, account_id FROM supplier WHERE company_id=%s ORDER BY id LIMIT 1", cid)
-        it = one(cur, "SELECT id, qty_on_hand q, avg_cost a FROM item WHERE company_id=%s AND qty_on_hand>10 ORDER BY id LIMIT 1", cid)
-        q0, a0 = it['q'], it['a']
+        it = one(cur, "SELECT id, qty_on_hand q, avg_cost a, stock_value v FROM item WHERE company_id=%s AND qty_on_hand>10 ORDER BY id LIMIT 1", cid)
+        q0, a0, v0 = it['q'], it['a'], it['v']
 
         # purchase 100 @ 2.00 -> average cost moves
         pi = doc(cur, cid, 'PI', [{'item': it['id'], 'qty': 100, 'price': 2}], supp=supp['id']); engine.post(cur, pi)
         it1 = one(cur, "SELECT qty_on_hand q, avg_cost a FROM item WHERE id=%s", it['id'])
-        expect = (q0 * a0 + 200) / (q0 + 100)
+        expect = (v0 + 200) / (q0 + 100)   # average = running stock value / quantity
         assert it1['q'] == q0 + 100 and abs(it1['a'] - expect) < Dec('0.000001'), (it1, expect)
         print('PI ok   qty', it1['q'], 'avg', round(it1['a'], 4))
 

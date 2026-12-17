@@ -71,7 +71,7 @@ export default function Pos() {
 
   const scan = async () => {
     const code = q.trim(); if (!code) { if (lines.length) setPaying(true); return }
-    const m = code.match(/^(\d+(?:\.\d+)?)\*(.+)$/)   // "5*A1013" = quantity 5 of A1013
+    const m = code.match(/^(\d+(?:\.\d+)?)\*(.+)$/)   // "5*SB1013" = quantity 5 of SB1013
     const n = m ? Number(m[1]) : 1, key = m ? m[2] : code
     try {
       const r = await api(`/items/barcode/${encodeURIComponent(key)}`, { quiet: true })

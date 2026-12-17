@@ -25,7 +25,7 @@ The tests run on a **separate test database** (`msbledger_test`), so the demo da
 | 12 | Reports & book integrity | 58 | Trial balance, balance sheet and stock = ledger for each company and combined; P&L profit = balance-sheet profit; ageing = customer accounts and buckets add up; item profit = sales − cost; combined profit removes inter-company margin; every report and every document list loads for each company and combined |
 | 13 | Bank reconciliation & settings | 4 | Clear / un-clear entries; currency symbol |
 | 14 | Company separation | 5 | A Rockwin user can't open or cancel Mustawa documents, items or customers |
-| 15 | Re-import from old systems | 8 | Peachtree and SQL Account re-import; Rockwin suspense = 506,151.82; stock not double-counted; books balance; MSB documents kept |
+| 15 | Re-import from old systems | 8 | Peachtree and SQL Account re-import; the old books' known opening-balance difference lands in suspense; stock not double-counted; books balance; MSB documents kept |
 | 16 | Input validation | 11 | Bad dates; negative price, quantity or receipt; zero receipt; another company's customer or item; unknown document type |
 | 18 | Code search, quick payment, payment tracking, statements | 36 | Exact code first in customer, item and supplier search; payment defaults (customer, amount owed, "Payment for IV-…", last-used bank, other unpaid invoices); refused for quotations and drafts; payment spills to older invoices; receipt ↔ invoice tracking in lists and search; money left on account; statements match the ledger, running balance adds up, brought-forward balance, permissions |
 | 17 | Final integrity | 2 | Both companies' books balance after the whole run |
@@ -44,7 +44,7 @@ The tests run on a **separate test database** (`msbledger_test`), so the demo da
 | Low | A transfer could go from an account to itself | Refused |
 | Low | "Latest activity" on the dashboard listed documents out of order | Sorted newest first |
 | Low | Editing a draft could change its document type | Refused |
-| **Medium** | Mustawa's bank was set to "1011 · HAROON CASH" (a cash account); the real bank "1020 · BIBD A/C" was not recognised | The importer now recognises local bank names (BIBD, Baiduri, TAIB…) and never treats an account named "cash" as the bank. Mustawa re-imported |
+| **Medium** | Mustawa's bank was set to a cash account; the real bank account was not recognised | The importer now recognises local bank names (BIBD, Baiduri, TAIB…) and never treats an account named "cash" as the bank. Mustawa re-imported |
 | Low | Quick payment could default to an account that's no longer a bank or cash account | Defaults only to current bank/cash accounts |
 
 Two early failures were mistakes in the tests, not the app: one expected the wrong amount for a supplier that already had bills, and one used a role that correctly isn't allowed to make delivery orders. Both tests were corrected.
