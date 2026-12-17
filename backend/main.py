@@ -8,7 +8,7 @@ from typing import Optional
 import bcrypt, jwt
 import envfile  # noqa: F401  (reads ../.env first)
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from db import tx, one, all_, D, r2, Rule
@@ -1239,5 +1239,8 @@ if os.path.isdir(DIST):
         ok_file = path and f.startswith(_ROOT + os.sep) and os.path.isfile(f)
         if ok_file and not f.endswith('index.html'):
             return FileResponse(f)                       # hashed assets: safe to cache
-        # the page shell names the current script files, so browsers must re-check it after every deployment
-        return FileResponse(os.path.join(DIST, 'index.html'), headers={'Cache-Control': 'no-cache'})
+        # The page shell names the current script files, so browsers must never keep an old copy. Sent without ETag or
+        # Last-Modified: Vercel gives every deployed file the same date, and the shell's size rarely changes, so a
+        # date+size validator would answer "not modified" after a deployment and leave browsers on a page whose scripts are gone.
+        with open(os.path.join(DIST, 'index.html'), 'rb') as fh:
+            return Response(fh.read(), media_type='text/html', headers={'Cache-Control': 'no-store, max-age=0'})
