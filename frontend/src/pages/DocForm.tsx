@@ -14,7 +14,8 @@ const ITEM_DOCS = ['QT', 'SO', 'DO', 'IV', 'CS', 'CN', 'DN', 'PO', 'GR', 'PI', '
 const MONEY_DOCS = ['OR', 'PV']
 
 export default function DocForm() {
-  const params = useParams(); const nav = useNavigate(); const { money, me, companyId } = useApp()
+  const params = useParams(); const nav = useNavigate(); const { money, me, companyId, company } = useApp()
+  const batch = company?.posting_method === 'batch'   // company set up for 'review before posting'
   const [type, setType] = useState(params.type || '')
   const [docId] = useState<number | null>(params.id ? Number(params.id) : null)
   const [h, setH] = useState<any>({ doc_date: today(), customer_id: null, supplier_id: null, bank_account_id: null, to_account_id: null, description: '', reference: '', total: 0 })
@@ -233,9 +234,13 @@ export default function DocForm() {
 
       <Group justify="flex-end" className="no-print">
         <Button variant="default" onClick={() => nav(-1)}>Back</Button>
-        <Button variant="light" loading={busy} onClick={() => save(false)}>Save draft</Button>
-        <Button loading={busy} onClick={() => save(true)} disabled={type === 'JE' && Math.abs(jeDr - jeCr) > 0.001}>
-          {['QT', 'SO', 'PO'].includes(type) ? 'Save & confirm' : 'Save & post'}</Button>
+        {batch ? <>
+          <Button variant="light" loading={busy} onClick={() => save(true)} disabled={type === 'JE' && Math.abs(jeDr - jeCr) > 0.001}>
+            {['QT', 'SO', 'PO'].includes(type) ? 'Save & confirm now' : 'Post now'}</Button>
+          <Button loading={busy} onClick={() => save(false)}>Save for review</Button></> : <>
+          <Button variant="light" loading={busy} onClick={() => save(false)}>Save draft</Button>
+          <Button loading={busy} onClick={() => save(true)} disabled={type === 'JE' && Math.abs(jeDr - jeCr) > 0.001}>
+            {['QT', 'SO', 'PO'].includes(type) ? 'Save & confirm' : 'Save & post'}</Button></>}
       </Group>
     </>
   )

@@ -34,3 +34,27 @@ CREATE TABLE IF NOT EXISTS pos_cash_move (
   reason text NOT NULL, document_id int REFERENCES document, created_at timestamptz NOT NULL DEFAULT now()
 );
 ALTER TABLE company ADD COLUMN IF NOT EXISTS pos_default_float numeric(14,2) NOT NULL DEFAULT 100;
+
+-- Company setup wizard: profile, accounting choices and defaults (like Peachtree's New Company Setup)
+ALTER TABLE company ADD COLUMN IF NOT EXISTS business_type text NOT NULL DEFAULT 'Sdn Bhd (private limited)';
+ALTER TABLE company ADD COLUMN IF NOT EXISTS reg_no text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS tax_no text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS address1 text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS address2 text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS city text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS district text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS postcode text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS country text NOT NULL DEFAULT 'Brunei Darussalam';
+ALTER TABLE company ADD COLUMN IF NOT EXISTS phone text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS fax text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS email text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS website text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS industry text;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS accounting_method text NOT NULL DEFAULT 'accrual';
+ALTER TABLE company ADD COLUMN IF NOT EXISTS posting_method text NOT NULL DEFAULT 'real_time' CHECK (posting_method IN ('real_time','batch'));
+ALTER TABLE company ADD COLUMN IF NOT EXISTS fiscal_year_start int NOT NULL DEFAULT 1 CHECK (fiscal_year_start BETWEEN 1 AND 12);
+ALTER TABLE company ADD COLUMN IF NOT EXISTS first_period date;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS cust_terms_days int NOT NULL DEFAULT 30;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS cust_credit_limit numeric(14,2) NOT NULL DEFAULT 5000;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS supp_terms_days int NOT NULL DEFAULT 30;
+ALTER TABLE company ADD COLUMN IF NOT EXISTS costing_method text NOT NULL DEFAULT 'weighted_average';

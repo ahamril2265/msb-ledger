@@ -21,14 +21,18 @@ const REPORTS: { key: string; label: string; perm: string; dates?: string; q?: s
   { key: 'supplier-statement', label: 'Supplier statement', perm: 'accounting', dates: 'range', party: 'supplier' },
 ]
 const iso = (d: Date | null) => d ? new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : ''
-const yearStart = () => new Date().getFullYear() + '-01-01'
+/** First day of the current financial year (the company may start its year in a month other than January). */
+const yearStart = (startMonth = 1) => {
+  const t = new Date(); const y = t.getMonth() + 1 >= startMonth ? t.getFullYear() : t.getFullYear() - 1
+  return `${y}-${String(startMonth).padStart(2, '0')}-01`
+}
 
 export default function Reports() {
   const { name } = useParams(); const nav = useNavigate(); const { can, companyId, company, money } = useApp()
   const list = REPORTS.filter(r => can(r.perm))
   const rep = list.find(r => r.key === name) || list[0]
   const [partyId, setPartyId] = useState<number | null>(Number(new URLSearchParams(window.location.search).get('party')) || null)
-  const [from, setFrom] = useState(yearStart()); const [to, setTo] = useState(iso(new Date())); const [data, setData] = useState<any>(null)
+  const [from, setFrom] = useState(yearStart(company?.fiscal_year_start)); const [to, setTo] = useState(iso(new Date())); const [data, setData] = useState<any>(null)
   useEffect(() => {
     if (!rep) return
     setData(null)
@@ -52,7 +56,7 @@ export default function Reports() {
           <Group className="no-print" align="flex-end">
             {rep.party === 'customer' && <CustomerSelect label="Customer" w={300} value={partyId} onChange={id => setPartyId(id)} />}
             {rep.party === 'supplier' && <SupplierSelect label="Supplier" w={300} value={partyId} onChange={id => setPartyId(id)} />}
-            {rep.dates === 'range' && <DateInput label="From" valueFormat="DD MMM YYYY" value={new Date(from)} onChange={d => setFrom(iso(d) || yearStart())} w={150} />}
+            {rep.dates === 'range' && <DateInput label="From" valueFormat="DD MMM YYYY" value={new Date(from)} onChange={d => setFrom(iso(d) || yearStart(company?.fiscal_year_start))} w={150} />}
             {rep.dates && <DateInput label={rep.dates === 'range' ? 'To' : 'As at'} valueFormat="DD MMM YYYY" value={new Date(to)} onChange={d => setTo(iso(d) || iso(new Date()))} w={150} />}
             <Button variant="default" leftSection={<IconPrinter size={16} />} onClick={() => window.print()}>Print</Button>
           </Group>

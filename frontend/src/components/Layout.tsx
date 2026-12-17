@@ -57,7 +57,9 @@ export default function Layout({ children }: { children: ReactNode }) {
   ]
 
   const active = (to: string) => to === '/' ? loc.pathname === '/' : loc.pathname.startsWith(to) || (to.startsWith('/docs/') && loc.pathname.startsWith('/new/' + to.slice(6)))
-  const companies = [...me!.companies.map(c => ({ value: String(c.id), label: c.name })), ...(isAdmin ? [{ value: 'ALL', label: 'Both companies (combined)' }] : [])]
+  const companies = [...me!.companies.map(c => ({ value: String(c.id), label: c.name })),
+    ...(isAdmin && me!.companies.length > 1 ? [{ value: 'ALL', label: me!.companies.length === 2 ? 'Both companies (combined)' : 'All companies (combined)' }] : []),
+    ...(me!.user.role === 'admin' ? [{ value: 'NEW', label: '+ Set up a new company…' }] : [])]
 
   return (
     <AppShell header={{ height: 56 }} navbar={{ width: 248, breakpoint: 'sm', collapsed: { mobile: !opened } }} padding="lg">
@@ -69,7 +71,7 @@ export default function Layout({ children }: { children: ReactNode }) {
           </Group>
           <Group gap="sm" wrap="nowrap">
             <Select size="sm" w={250} maw="42vw" searchable selectFirstOptionOnChange nothingFoundMessage="No match" data={companies} value={companyId} allowDeselect={false}
-              onChange={v => { setCompanyId(v!); if (v === 'ALL' && !loc.pathname.startsWith('/reports') && loc.pathname !== '/') nav('/') }} aria-label="Company" />
+              onChange={v => { if (v === 'NEW') return nav('/setup'); setCompanyId(v!); if (v === 'ALL' && !loc.pathname.startsWith('/reports') && loc.pathname !== '/') nav('/') }} aria-label="Company" />
             <Menu position="bottom-end">
               <Menu.Target>
                 <UnstyledButton><Group gap={8} wrap="nowrap"><Avatar size="sm" color="blue">{me!.user.full_name[0]}</Avatar>

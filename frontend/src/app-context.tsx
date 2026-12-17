@@ -22,7 +22,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (!session.token()) return setMe(null)
     const m = await api<Me>('/me', { quiet: true }).catch(() => null)
     setMe(m)
-    if (m && (!companyId || (companyId !== 'ALL' && !m.companies.find(c => String(c.id) === companyId)))) {
+    if (m && m.companies.length && (!companyId || (companyId !== 'ALL' && !m.companies.find(c => String(c.id) === companyId)))) {
       setCompanyId(String(m.companies[0].id))
     }
   }, [companyId])

@@ -1,5 +1,5 @@
 import { Routes, Route, Navigate } from 'react-router-dom'
-import { Button, Center, Loader, Stack, Text } from '@mantine/core'
+import { Box, Button, Center, Loader, Stack, Text } from '@mantine/core'
 import { useApp } from './app-context'
 import { session, PORTAL } from './api'
 import Layout from './components/Layout'
@@ -15,6 +15,7 @@ import { Accounts, Ledger, BankRec, Settings } from './pages/Accounting'
 import Reports from './pages/Reports'
 import { FieldHome, FieldOrder, FieldMine, FieldRequest } from './pages/Field'
 import Pos from './pages/Pos'
+import CompanySetup from './pages/CompanySetup'
 
 const ALLOWED: Record<string, string[]> = {
   admin: ['admin', 'bookkeeper', 'sales', 'store'],
@@ -30,6 +31,11 @@ export default function App() {
   if (!ALLOWED[portal].includes(me.user.role)) return (
     <Center h="100vh"><Stack align="center"><Text>{me.user.full_name} can't use this page.</Text><Button onClick={logout}>Sign in as someone else</Button></Stack></Center>
   )
+
+  // brand-new system: the owner sets up the first company before anything else
+  if (!me.companies.length) return me.user.role === 'admin' && portal === 'admin'
+    ? <Box p="lg"><CompanySetup /></Box>
+    : <Center h="100vh"><Stack align="center"><Text>No company has been set up yet. The owner sets it up from the Office page.</Text><Button onClick={logout}>Sign out</Button></Stack></Center>
 
   if (portal === 'pos') return <Routes><Route path="*" element={<Pos />} /></Routes>
 
@@ -64,6 +70,7 @@ export default function App() {
         <Route path="/accounts/:id" element={<Ledger />} />
         <Route path="/bank" element={<BankRec />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/setup" element={me.user.role === 'admin' ? <CompanySetup /> : <Navigate to={home} replace />} />
         <Route path="/reports/:name?" element={<Reports />} />
         <Route path="/login" element={<Navigate to={home} replace />} />
         <Route path="*" element={<Navigate to={home} replace />} />

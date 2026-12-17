@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Alert, Badge, Button, Checkbox, Grid, Group, NumberInput, Paper, Table, Text, TextInput, Title, Stack, Select, Modal } from '@mantine/core'
 import { DateInput } from '@mantine/dates'
-import { IconLock, IconLockOpen, IconRefresh } from '@tabler/icons-react'
+import { IconBuildingPlus, IconLock, IconLockOpen, IconRefresh } from '@tabler/icons-react'
 import { api, ok } from '../api'
 import { codeFirstFilter } from '../components/Pickers'
 import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
@@ -96,8 +96,48 @@ export function BankRec() {
   )
 }
 
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+/** Company details and defaults from the New Company Setup wizard; the owner can change them here. */
+function CompanyProfile() {
+  const { company, me, reload } = useApp(); const owner = me!.user.role === 'admin'
+  const [p, setP] = useState<any>(null); const [edit, setEdit] = useState(false); const [types, setTypes] = useState<string[]>([])
+  useEffect(() => { api('/company/profile').then(setP); setEdit(false) }, [company?.id])
+  useEffect(() => { if (owner) api('/setup/options').then(o => setTypes(o.business_types)) }, [])
+  if (!p) return null
+  const T = (k: string, label: string, span = 6) => <Grid.Col span={{ base: 12, sm: span }}><TextInput label={label} value={p[k] ?? ''} readOnly={!edit} onChange={e => setP({ ...p, [k]: e.currentTarget.value })} /></Grid.Col>
+  const save = async () => { await api('/company/profile', { method: 'PUT', body: p }); ok('Company details saved'); setEdit(false); reload() }
+  return (
+    <Paper withBorder radius="md" p="md">
+      <Group justify="space-between" mb="xs"><Text fw={700}>Company information & defaults</Text>
+        {owner && (edit ? <Group gap="xs"><Button variant="default" onClick={() => { api('/company/profile').then(setP); setEdit(false) }}>Cancel</Button><Button onClick={save}>Save</Button></Group>
+          : <Button variant="light" onClick={() => setEdit(true)}>Edit</Button>)}</Group>
+      <Grid>
+        {T('name', 'Company name', 8)}
+        <Grid.Col span={{ base: 12, sm: 4 }}>{edit ? <Select label="Business type" data={types} value={p.business_type} onChange={v => setP({ ...p, business_type: v })} allowDeselect={false} />
+          : <TextInput label="Business type" value={p.business_type} readOnly />}</Grid.Col>
+        {T('reg_no', 'Registration no.', 4)}{T('tax_no', 'Tax reference no.', 4)}{T('phone', 'Telephone', 4)}
+        {T('address1', 'Address line 1')}{T('address2', 'Address line 2')}
+        {T('city', 'City / town', 3)}{T('district', 'District', 3)}{T('postcode', 'Postcode', 3)}{T('country', 'Country', 3)}
+        {T('email', 'Email')}{T('website', 'Website')}
+      </Grid>
+      <Grid mt="sm">
+        <Grid.Col span={{ base: 12, sm: 4 }}><Select label="Posting method" readOnly={!edit} allowDeselect={false} value={p.posting_method} onChange={v => setP({ ...p, posting_method: v })}
+          data={[{ value: 'real_time', label: 'Real time (post on save)' }, { value: 'batch', label: 'Batch (drafts, review, then post)' }]} /></Grid.Col>
+        <Grid.Col span={{ base: 6, sm: 4 }}><Select label="Financial year starts" readOnly={!edit} allowDeselect={false} value={String(p.fiscal_year_start)} onChange={v => setP({ ...p, fiscal_year_start: Number(v) })}
+          data={MONTHS.map((m, i) => ({ value: String(i + 1), label: m }))} /></Grid.Col>
+        <Grid.Col span={{ base: 6, sm: 4 }}><TextInput label="Accounting method · stock costing" value="Accrual · weighted average" readOnly /></Grid.Col>
+        <Grid.Col span={{ base: 6, sm: 4 }}><NumberInput label="Customer terms (days)" min={0} readOnly={!edit} value={p.cust_terms_days} onChange={v => setP({ ...p, cust_terms_days: Number(v) || 0 })} /></Grid.Col>
+        <Grid.Col span={{ base: 6, sm: 4 }}><NumberInput label="Customer credit limit" min={0} thousandSeparator="," readOnly={!edit} value={p.cust_credit_limit} onChange={v => setP({ ...p, cust_credit_limit: Number(v) || 0 })} /></Grid.Col>
+        <Grid.Col span={{ base: 6, sm: 4 }}><NumberInput label="Supplier terms (days)" min={0} readOnly={!edit} value={p.supp_terms_days} onChange={v => setP({ ...p, supp_terms_days: Number(v) || 0 })} /></Grid.Col>
+      </Grid>
+      {!owner && <Text size="xs" c="dimmed" mt="xs">Only the owner can change these.</Text>}
+    </Paper>
+  )
+}
+
 export function Settings() {
-  const { company, companyId, reload, me } = useApp()
+  const { company, companyId, reload, me } = useApp(); const nav = useNavigate()
   const [lock, setLock] = useState<string | null>(company?.locked_until ?? null); const [sym, setSym] = useState(company?.currency_symbol ?? '')
   const [busy, setBusy] = useState(''); const [log, setLog] = useState<any>(null)
   useEffect(() => { setLock(company?.locked_until ?? null); setSym(company?.currency_symbol ?? '') }, [company?.id])
@@ -106,8 +146,10 @@ export function Settings() {
   const reimport = async () => { setBusy('import'); try { setLog(await api(`/admin/reimport/${company.code}`, { method: 'POST' })); ok('Re-import finished'); reload() } finally { setBusy('') } }
   return (
     <>
-      <Title order={2} mb="md">Settings · {company.name}</Title>
+      <Group justify="space-between" mb="md"><Title order={2}>Settings · {company.name}</Title>
+        {me!.user.role === 'admin' && <Button variant="light" leftSection={<IconBuildingPlus size={16} />} onClick={() => nav('/setup')}>Set up a new company</Button>}</Group>
       <Grid>
+        <Grid.Col span={12}><CompanyProfile /></Grid.Col>
         <Grid.Col span={{ base: 12, md: 6 }}>
           <Paper withBorder radius="md" p="md" h="100%">
             <Group mb="xs">{company.locked_until ? <IconLock /> : <IconLockOpen />}<Text fw={700}>Period close & lock</Text></Group>
@@ -124,7 +166,7 @@ export function Settings() {
               <Button onClick={async () => { await api('/company/settings', { method: 'PUT', body: { currency_symbol: sym } }); ok('Saved'); reload() }}>Save</Button></Group>
           </Paper>
         </Grid.Col>
-        <Grid.Col span={12}>
+        {['SQL Account', 'Peachtree'].some(x => company.source_system?.startsWith(x)) && <Grid.Col span={12}>
           <Paper withBorder radius="md" p="md">
             <Text fw={700} mb="xs">Data from the old system</Text>
             <Text size="sm">Source: <b>{company.source_system}</b> · last imported {company.imported_at ? new Date(company.imported_at).toLocaleString() : 'never'}</Text>
@@ -133,7 +175,7 @@ export function Settings() {
             {log && <Alert mt="sm" color="teal">Updated {log.accounts} accounts, {log.customers} customers, {log.suppliers} suppliers, {log.items} items.
               {Number(log.opening_suspense) !== 0 && ` The old system's books were out by ${log.opening_suspense}; that amount sits in Opening Balance Suspense.`}</Alert>}
           </Paper>
-        </Grid.Col>
+        </Grid.Col>}
       </Grid>
     </>
   )

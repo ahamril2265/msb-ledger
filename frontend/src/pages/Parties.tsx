@@ -8,7 +8,11 @@ import { useApp, DOC_NAMES, fmtDate } from '../app-context'
 import { statusBadge } from './DocList'
 
 function NewParty({ kind, opened, onClose, onSaved }: { kind: 'customers' | 'suppliers'; opened: boolean; onClose: () => void; onSaved: () => void }) {
-  const [f, setF] = useState<any>({ code: '', name: '', phone: '', address: '', city: '', credit_limit: 0, credit_term_days: 30 })
+  const { company } = useApp()
+  const defaults = () => ({ code: '', name: '', phone: '', address: '', city: '', credit_limit: kind === 'customers' ? Number(company?.cust_credit_limit ?? 0) : 0,
+    credit_term_days: (kind === 'customers' ? company?.cust_terms_days : company?.supp_terms_days) ?? 30 })
+  const [f, setF] = useState<any>(defaults)
+  useEffect(() => { if (opened) setF(defaults()) }, [opened, company?.id])
   const save = async () => { await api('/' + kind, { body: f }); ok('Saved'); onSaved(); onClose() }
   return (
     <Modal opened={opened} onClose={onClose} title={kind === 'customers' ? 'New customer' : 'New supplier'}>
@@ -17,9 +21,9 @@ function NewParty({ kind, opened, onClose, onSaved }: { kind: 'customers' | 'sup
         <TextInput label="Name" required value={f.name} onChange={e => setF({ ...f, name: e.currentTarget.value })} />
         <TextInput label="Phone" value={f.phone} onChange={e => setF({ ...f, phone: e.currentTarget.value })} />
         <TextInput label="Address" value={f.address} onChange={e => setF({ ...f, address: e.currentTarget.value })} />
-        {kind === 'customers' && <Group grow>
-          <NumberInput label="Credit limit" min={0} value={f.credit_limit} onChange={v => setF({ ...f, credit_limit: Number(v) || 0 })} />
-          <NumberInput label="Payment terms (days)" min={0} value={f.credit_term_days} onChange={v => setF({ ...f, credit_term_days: Number(v) || 0 })} /></Group>}
+        <Group grow>
+          {kind === 'customers' && <NumberInput label="Credit limit" min={0} value={f.credit_limit} onChange={v => setF({ ...f, credit_limit: Number(v) || 0 })} />}
+          <NumberInput label="Payment terms (days)" min={0} value={f.credit_term_days} onChange={v => setF({ ...f, credit_term_days: Number(v) || 0 })} /></Group>
         <Text size="xs" c="dimmed">A ledger account is created for them automatically under {kind === 'customers' ? 'Trade Debtors' : 'Trade Creditors'}.</Text>
         <Group justify="flex-end"><Button variant="default" onClick={onClose}>Cancel</Button><Button onClick={save} disabled={!f.code || !f.name}>Save</Button></Group>
       </Stack>

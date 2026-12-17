@@ -58,7 +58,8 @@ The company data files and the database (`data/`) are not in git. A fresh clone 
 - `backend/engine.py`: the accounting engine. Posting rules per document, weighted-average costing (running stock value per item), payment matching, cancel/reverse, period lock.
 - `backend/importer.py`: re-import from SQL Account (Firebird) and Peachtree 2005 (`.ptb`, read with our own Btrieve reader in `backend/sources/btrieve.py`).
 - `backend/reports.py`: P&L, balance sheet, trial balance, ageing, sales by item/customer, stock value. Works per company or combined, with inter-company sales and their cost eliminated.
-- `backend/main.py`: the API and role permissions; it also serves the built frontend.
+- `backend/main.py`: the API and role permissions; it also serves the built frontend. On its first request it applies `backend/migrations.sql` (idempotent), so a deployed database picks up new columns without a manual step.
+- `backend/charts.py`: starter charts of accounts (retail, distribution, service, manufacturing, construction) for the New Company Setup wizard (`frontend/src/pages/CompanySetup.tsx`).
 - `frontend/`: React + Mantine screens, split into three pages by address: `/admin`, `/sales` (phone layout) and `/pos` (till).
 - Checks: `python test_engine.py` posts every document type in a rolled-back transaction and asserts the ledger balances, the stock value equals the stock account, locks hold, and so on.
 
@@ -67,5 +68,6 @@ The company data files and the database (`data/`) are not in git. A fresh clone 
 - **When importing real books:** if the old system's opening balances don't balance, the difference goes to *Opening Balance Suspense* for the accountant to review, never hidden. A customer's balance is always their ledger account (SQL Account's rule), even where the old system's customer list disagrees.
 - Past transactions come in as **opening balances**, not every old document. Payments against them reduce the balance and show as "brought forward" in ageing.
 - **Rockwin's items, stock, customers and suppliers are copied into Mustawa** (`python copy_company.py ROCKWIN MUSTAWA`, or the owner's `/api/admin/copy/ROCKWIN/MUSTAWA`). Stock arrives at Rockwin's cost on one *Stock Transfer In* document, credited to *Due to Rockwin*. Same codes are merged. Safe to re-run. Rockwin itself is unchanged.
+- **New companies:** the owner sets one up with the New Company Setup wizard (company picker → *+ Set up a new company…*), modelled on Peachtree's: details, chart of accounts, accounting method (accrual only), posting method (real time or batch), financial year and defaults. On an empty database it opens straight after the owner signs in.
 - The till company is set by `MSB_POS_COMPANY` (default `MUSTAWA`).
 - Activity from Sep 2026 onward marked with the reference `DEMO` is generated demo data (`seed_demo.py`).

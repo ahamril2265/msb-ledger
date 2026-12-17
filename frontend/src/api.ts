@@ -2,7 +2,8 @@ import { notifications } from '@mantine/notifications'
 
 export type Role = 'admin' | 'bookkeeper' | 'sales' | 'store' | 'field_sales' | 'cashier'
 export interface User { id: number; username: string; full_name: string; role: Role }
-export interface Company { id: number; code: string; name: string; currency_symbol: string; locked_until: string | null; source_system: string | null; imported_at: string | null }
+export interface Company { id: number; code: string; name: string; currency_symbol: string; locked_until: string | null; source_system: string | null; imported_at: string | null
+  posting_method: 'real_time' | 'batch'; fiscal_year_start: number; first_period: string | null; cust_terms_days: number; cust_credit_limit: number; supp_terms_days: number }
 export interface Me { user: User; permissions: string[]; sees_cost: boolean; companies: Company[]; pos_company_id: number | null }
 
 /** Which page (portal) we're on: /admin, /sales or /pos. Each keeps its own sign-in, so they can run side by side. */

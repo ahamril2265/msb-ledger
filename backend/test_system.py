@@ -572,7 +572,7 @@ def t_reimport():
     with tx() as cur:
         q1 = {r['code']: r['q'] for r in all_(cur, "SELECT code, qty_on_hand q FROM item WHERE company_id=%s", CID['MUSTAWA'])}
     check('re-import keeps stock quantities exactly (no double counting)', q0 == q1, [k for k in q0 if q0[k] != q1.get(k)][:5])
-    for code in CID:
+    for code in ('ROCKWIN', 'MUSTAWA'):
         tb, bs, sv, det = books_ok([CID[code]])
         check(f'{code}: books still balance after re-import', tb and bs and sv, det)
     check('MSB documents survive re-import', c.get(f"/api/documents/{F['chain_iv']}", headers=hdr('owner')).status_code == 200)
@@ -813,13 +813,80 @@ def t_copy():
     check('Rockwin is unchanged (still has its items)', c.get('/api/items?q=A1013', headers=hdr('owner')).json()[0]['code'] == 'A1013')
 
 
-ORDER = [t_auth, t_roles, t_masters, t_chain, t_sales, t_receipts, t_purchase, t_journal, t_drafts, t_lock, t_requests, t_separation, t_validation, t_reports, t_bank, t_backlog, t_copy, t_pos, t_reimport]
+@area('20. New company setup wizard')
+def t_setup():
+    import charts
+    o = c.get('/api/setup/options', headers=H['owner']).json()
+    need = {sp for *_, sp in charts.CORE if sp}
+    check('5 industry charts offered', [t['key'] for t in o['templates']] == ['retail', 'distribution', 'service', 'manufacturing', 'construction'])
+    check('every industry chart has all accounts the posting engine needs',
+          all(len([a for a in t['accounts'] if a['essential']]) == len(need) for t in o['templates']))
+    check('no duplicate account codes in any chart', all(len({a['code'] for a in t['accounts']}) == len(t['accounts']) for t in o['templates']))
+    new = lambda who, body: c.post('/api/companies', headers=H[who], json=body)
+    check('only the owner can set up a company', new('books', {'name': 'Nope Sdn Bhd'}).status_code == 403 and new('counter', {'name': 'Nope'}).status_code == 403)
+    for body, why in [({'name': '  '}, 'blank name'), ({'name': 'Rockwin Sdn Bhd'}, 'duplicate name'), ({'name': 'X1', 'accounting_method': 'cash'}, 'cash method'),
+                      ({'name': 'X2', 'posting_method': 'weekly'}, 'bad posting method'), ({'name': 'X3', 'email': 'nope'}, 'bad email'),
+                      ({'name': 'X4', 'chart_method': 'copy'}, 'copy without a source'), ({'name': 'X5', 'industry': 'mining'}, 'unknown industry'),
+                      ({'name': 'X6', 'cust_terms_days': -1}, 'negative terms'), ({'name': 'X7', 'fiscal_year_start': 13}, 'month 13')]:
+        r = new('owner', body); check(f'refused: {why}', r.status_code == 400 and r.json().get('detail'), r.text)
+    check('nothing half-created by refused attempts', c.get('/api/me', headers=H['owner']).json()['companies'].__len__() == len(CID))
+    body = {'name': 'Sinar Retail Sdn Bhd', 'business_type': 'Sdn Bhd (private limited)', 'reg_no': 'RC/00099999', 'address1': 'Unit 5, Block B',
+            'city': 'Gadong', 'district': 'Brunei-Muara', 'postcode': 'BE3519', 'phone': '+673 2421234', 'email': 'accounts@sinar.example',
+            'chart_method': 'industry', 'industry': 'retail', 'posting_method': 'batch', 'fiscal_year_start': 4, 'first_period': '2026-12-15',
+            'lock_before_first_period': True, 'currency_symbol': 'BND', 'cust_terms_days': 14, 'cust_credit_limit': 2500, 'supp_terms_days': 45}
+    r = new('owner', body); check('retail company created', r.status_code == 200, r.text)
+    nid = r.json()['id']; CID['SINAR'] = nid
+    check('code made from the name', r.json()['code'] == 'SINAR')
+    check('chart has the retail accounts', r.json()['accounts'] == len(charts.chart('retail')))
+    co = next(x for x in c.get('/api/me', headers=H['owner']).json()['companies'] if x['id'] == nid)
+    check('settings saved: batch posting, April year, BND, defaults',
+          co['posting_method'] == 'batch' and co['fiscal_year_start'] == 4 and co['currency_symbol'] == 'BND' and co['cust_terms_days'] == 14 and D(co['cust_credit_limit']) == 2500 and co['supp_terms_days'] == 45, co)
+    check('first period starts on the 1st; earlier dates locked', co['first_period'] == '2026-12-01' and co['locked_until'] == '2026-11-30', co)
+    h = hdr('owner', 'SINAR'); p = c.get('/api/company/profile', headers=h).json()
+    check('profile keeps the details', p['reg_no'] == 'RC/00099999' and p['district'] == 'Brunei-Muara' and p['industry'] == 'retail' and p['accounting_method'] == 'accrual', p)
+    with tx() as cur:
+        sp = {a['special'] for a in all_(cur, "SELECT special FROM account WHERE company_id=%s AND special IS NOT NULL", nid)}
+    check('all posting accounts present in the new company', need <= sp, need - sp)
+    # it works straight away: customer, invoice, receipt
+    rc = c.post('/api/customers', headers=h, json={'code': 'CUST1', 'name': 'First Customer', 'credit_limit': 2500, 'credit_term_days': 14})
+    check('add a customer to the new company', rc.status_code == 200, rc.text)
+    cust = rc.json()['id']; sales = c.get('/api/accounts', headers=h).json()
+    sales_acc = next(a['id'] for a in sales if a['code'] == '4000')
+    r = c.post('/api/documents', headers=h, json={'doc_type': 'IV', 'customer_id': cust, 'doc_date': '2026-12-16', 'post': True,
+                                                  'lines': [{'account_id': sales_acc, 'description': 'Setup fee', 'qty': 1, 'unit_price': 300}]})
+    check('invoice posts in the new company', r.status_code == 200, r.text)
+    r = c.post('/api/documents', headers=h, json={'doc_type': 'IV', 'customer_id': cust, 'doc_date': '2026-11-20', 'post': True,
+                                                  'lines': [{'account_id': sales_acc, 'description': 'Too early', 'qty': 1, 'unit_price': 10}]})
+    check('invoice dated before the first period is blocked', r.status_code == 400, r.text)
+    tb, bs, sv, det = books_ok([nid]); check('new company books balance', tb and bs and sv, det)
+    # other chart methods
+    r = new('owner', {'name': 'Sinar Logistics', 'chart_method': 'copy', 'copy_from': CID['ROCKWIN']})
+    check('second company with the same first word gets its own code', r.status_code == 200 and r.json()['code'] != 'SINAR', r.text)
+    with tx() as cur:
+        cp = all_(cur, "SELECT special FROM account WHERE company_id=%s", r.json()['id'])
+        src = one(cur, "SELECT count(*) n FROM account WHERE company_id=%s AND parent_id IS NULL AND coalesce(special,'') NOT IN ('CUSTOMER','SUPPLIER','DUE_SISTER') AND active", CID['ROCKWIN'])['n']
+    check('copied chart: same accounts, without customers or suppliers', len(cp) >= src and not {'CUSTOMER', 'SUPPLIER'} & {a['special'] for a in cp}, (len(cp), src))
+    r = new('owner', {'name': 'Bare Bones Enterprise', 'chart_method': 'build', 'lock_before_first_period': False})
+    check('build-your-own starts with only the essential accounts', r.status_code == 200 and r.json()['accounts'] == len(charts.CORE), r.text)
+    check('no lock when not asked for', next(x for x in c.get('/api/me', headers=H['owner']).json()['companies'] if x['id'] == r.json()['id'])['locked_until'] is None)
+    # editing afterwards
+    p.update({'name': 'Sinar Retail Sdn Bhd', 'phone': '+673 2429999', 'posting_method': 'real_time'})
+    p = {k: v for k, v in p.items() if k not in ('id', 'code', 'industry', 'accounting_method', 'first_period', 'costing_method')}
+    check('bookkeeper cannot change company details', c.put('/api/company/profile', headers=hdr('books', 'SINAR'), json=p).status_code == 403)
+    check('owner can change details and posting method', c.put('/api/company/profile', headers=h, json=p).status_code == 200
+          and c.get('/api/company/profile', headers=h).json()['posting_method'] == 'real_time')
+    check("can't rename to another company's name", c.put('/api/company/profile', headers=h, json={**p, 'name': 'Mustawa Sdn Bhd'}).status_code == 400)
+    d = c.get('/api/reports/dashboard?company=ALL', headers=H['owner'])
+    check('combined view works with more than two companies', d.status_code == 200, d.text[:200])
+
+
+ORDER = [t_auth, t_roles, t_masters, t_chain, t_sales, t_receipts, t_purchase, t_journal, t_drafts, t_lock, t_requests, t_separation, t_validation, t_reports, t_bank, t_backlog, t_copy, t_pos, t_reimport, t_setup]
 
 if __name__ == '__main__':
     setup()
     for t in ORDER: t()
     AREA[0] = '17. Final integrity'
-    for code in CID:
+    for code in ('ROCKWIN', 'MUSTAWA'):
         tb, bs, sv, det = books_ok([CID[code]])
         check(f'{code}: books balance after the whole run', tb and bs and sv, det)
     passed = sum(1 for r in RESULTS if r[2])

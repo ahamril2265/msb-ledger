@@ -1,6 +1,6 @@
 # MSB Ledger: test report (16 Dec 2026)
 
-**Result: 296 of 296 automated checks pass**, plus a browser pass over every screen with no server errors.
+**Result: 417 of 417 automated checks pass** (17 Dec 2026), plus a browser pass over every screen with no server errors.
 The full log is in [TEST_RESULTS.txt](TEST_RESULTS.txt). Re-run with:
 ```powershell
 cd E:\MSB\msb-ledger\backend; $env:MSB_DSN="host=localhost port=5434 dbname=msbledger_test user=msb"; python setup_db.py --reset; python seed_demo.py; python test_system.py
@@ -28,6 +28,7 @@ The tests run on a **separate test database** (`msbledger_test`), so the demo da
 | 15 | Re-import from old systems | 8 | Peachtree and SQL Account re-import; the old books' known opening-balance difference lands in suspense; stock not double-counted; books balance; MSB documents kept |
 | 16 | Input validation | 11 | Bad dates; negative price, quantity or receipt; zero receipt; another company's customer or item; unknown document type |
 | 18 | Code search, quick payment, payment tracking, statements | 36 | Exact code first in customer, item and supplier search; payment defaults (customer, amount owed, "Payment for IV-…", last-used bank, other unpaid invoices); refused for quotations and drafts; payment spills to older invoices; receipt ↔ invoice tracking in lists and search; money left on account; statements match the ledger, running balance adds up, brought-forward balance, permissions |
+| 20 | New company setup | 33 | Five industry charts, each with every account posting needs and no duplicate codes; only the owner can set up a company; blank or duplicate name, cash method, bad posting method, bad email, unknown industry, negative terms and month 13 refused, with nothing half-created; details, batch posting, financial-year start, currency and defaults saved; earlier dates locked; a customer, invoice and balanced books in the new company straight away; copied chart without customers or suppliers; essential-only chart; owner-only edits afterwards; combined view with more than two companies |
 | 17 | Final integrity | 2 | Both companies' books balance after the whole run |
 
 **Browser pass (owner):** all 15 document lists, 10 new-document forms, invoice / receipt / purchase invoice views, customers and customer detail, suppliers, items, item detail, new item, chart of accounts, account ledger, bank reconciliation, settings, approval inbox and review, and all 8 reports. All 192 server requests returned success. Earlier in the session the phone screens were tested by hand as `ali`, along with the approve → delivery → invoice flow.

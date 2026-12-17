@@ -1,4 +1,4 @@
-# MSB Ledger: 8-minute demo script
+# MSB Ledger: 9-minute demo script
 
 **All data in the demo is sample data.** Only the two company names are real. Every customer, supplier, product, price and transaction is made up (`backend/seed_sample.py`), so judges can click anything.
 
@@ -46,6 +46,12 @@
    - *Reports → Profit & loss*: sales between the two companies **and their cost** are eliminated (Rockwin sells to its sister company).
    - *Balance sheet* shows "assets = liabilities + equity". *Stock value* matches the stock account exactly.
 10. **Controls (30 s).** *Settings* → lock the period up to yesterday → try to cancel an older invoice: refused. Mention that real books import from SQL Account and Peachtree, and any imbalance in the old books goes to an *Opening Balance Suspense* account instead of being hidden.
+11. **Setting up a new company (1 min).** Company picker → *+ Set up a new company…* (or *Settings → Set up a new company*). The wizard follows Peachtree's New Company Setup:
+   - *Company*: name, business type, registration no., address and contacts. Next with an empty name is refused.
+   - *Chart of accounts*: a ready-made chart for retail, distribution, service, manufacturing or construction (*View chart of accounts* shows it, with the accounts posting needs marked), a copy of another company's chart, or only the essential accounts.
+   - *Accounting method* (accrual, like SQL Account), *Posting method* (real time, or batch: drafts first, posted after review), *Accounting periods* (financial-year start, first month of data, block earlier dates) and *Defaults* (customer and supplier terms, credit limit, currency).
+   - *Finish* shows next steps; open the company. With *Batch* chosen, a new invoice offers *Save for review* first. Everything can be changed later under *Settings → Company information & defaults*.
+   - Reset the demo afterwards (below) so the extra company doesn't stay on the live site.
 
 **Tips**
 - Every dropdown is searchable: type a code or part of a name, then press Enter.

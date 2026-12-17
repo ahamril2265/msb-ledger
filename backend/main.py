@@ -1,5 +1,5 @@
 """MSB Ledger API.  Run:  uvicorn main:app --port 8040"""
-import datetime, os, sys
+import datetime, os, re, sys
 # make the sibling modules (db, engine, ...) importable however the app is loaded: `uvicorn main:app` from backend/,
 # or `backend.main:app` from the project root as Vercel does
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -49,6 +49,21 @@ async def rule_error(_, e: Rule):
     return JSONResponse({'detail': str(e)}, status_code=400)
 
 
+# ---------------- schema upgrades ----------------
+_SCHEMA_OK = False
+
+
+def ensure_schema():
+    """Apply migrations.sql once per server process, so a deployed database (e.g. Neon) picks up new columns by itself.
+    Every statement in it is idempotent; an advisory lock stops two cold starts upgrading at the same moment."""
+    global _SCHEMA_OK
+    if _SCHEMA_OK: return
+    with tx() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(724001)")
+        cur.execute(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations.sql')).read())
+    _SCHEMA_OK = True
+
+
 # ---------------- auth & context ----------------
 class Ctx:
     def __init__(self, user, company_id):
@@ -65,6 +80,7 @@ class Ctx:
 
 
 def ctx(authorization: str = Header(''), x_company: Optional[str] = Header(None)) -> Ctx:
+    ensure_schema()
     try:
         uid = jwt.decode(authorization.removeprefix('Bearer '), SECRET, algorithms=['HS256'])['uid']
     except Exception:
@@ -101,6 +117,7 @@ PORTAL_NAME = {'admin': 'Office', 'sales': 'Field sales', 'pos': 'POS till'}
 
 @app.post('/api/login')
 def login(b: Login):
+    ensure_schema()
     with tx() as cur:
         u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", b.username.strip().lower())
     if not u or not bcrypt.checkpw(b.password.encode(), u['password_hash'].encode()):
@@ -115,7 +132,8 @@ def login(b: Login):
 @app.get('/api/me')
 def me(c: Ctx = Depends(ctx)):
     with tx() as cur:
-        comps = all_(cur, "SELECT id, code, name, currency_symbol, locked_until, source_system, imported_at FROM company ORDER BY id")
+        comps = all_(cur, """SELECT id, code, name, currency_symbol, locked_until, source_system, imported_at, posting_method, fiscal_year_start,
+                              first_period, cust_terms_days, cust_credit_limit, supp_terms_days FROM company ORDER BY id""")
     pos = next((x['id'] for x in comps if x['code'] == POS_COMPANY), None)
     return {'user': c.user, 'permissions': sorted(ROLES[c.role]), 'sees_cost': c.role in SEES_COST, 'companies': comps, 'pos_company_id': pos}
 
@@ -181,6 +199,7 @@ def add_supplier(b: Party, c: Ctx = Depends(company)):
     with tx() as cur:
         im = importer.Importer(cur, one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'])
         im.supplier(b.code.upper(), b.name, 'S-' + b.code.upper(), address=b.address, phone=b.phone)
+        cur.execute("UPDATE supplier SET credit_term_days=%s WHERE company_id=%s AND code=%s", (b.credit_term_days, c.cid, b.code.upper()))
         return one(cur, "SELECT id FROM supplier WHERE company_id=%s AND code=%s", c.cid, b.code.upper())
 
 
@@ -962,6 +981,132 @@ def settings(b: Settings, c: Ctx = Depends(company)):
     c.need('accounting')
     with tx() as cur:
         cur.execute("UPDATE company SET currency_symbol=%s WHERE id=%s", (b.currency_symbol.strip()[:6], c.cid))
+    return {'ok': True}
+
+
+# ---------------- company setup (New Company Setup wizard, like Peachtree) ----------------
+PROFILE = ('name', 'business_type', 'reg_no', 'tax_no', 'address1', 'address2', 'city', 'district', 'postcode', 'country',
+           'phone', 'fax', 'email', 'website', 'posting_method', 'fiscal_year_start', 'currency_symbol',
+           'cust_terms_days', 'cust_credit_limit', 'supp_terms_days')
+BUSINESS_TYPES = ['Sdn Bhd (private limited)', 'Bhd (public limited)', 'Sole proprietorship', 'Partnership', 'Enterprise', 'Branch of foreign company']
+
+
+class CompanyProfile(BaseModel):
+    name: str
+    business_type: str = BUSINESS_TYPES[0]
+    reg_no: Optional[str] = None
+    tax_no: Optional[str] = None
+    address1: Optional[str] = None
+    address2: Optional[str] = None
+    city: Optional[str] = None
+    district: Optional[str] = None
+    postcode: Optional[str] = None
+    country: str = 'Brunei Darussalam'
+    phone: Optional[str] = None
+    fax: Optional[str] = None
+    email: Optional[str] = None
+    website: Optional[str] = None
+    posting_method: str = 'real_time'
+    fiscal_year_start: int = 1
+    currency_symbol: str = 'B$'
+    cust_terms_days: int = 30
+    cust_credit_limit: float = 5000
+    supp_terms_days: int = 30
+
+
+class NewCompany(CompanyProfile):
+    code: Optional[str] = None
+    chart_method: str = 'industry'        # industry | copy | build
+    industry: Optional[str] = 'retail'
+    copy_from: Optional[int] = None
+    accounting_method: str = 'accrual'
+    first_period: Optional[datetime.date] = None
+    lock_before_first_period: bool = True
+
+
+def _check_profile(b: CompanyProfile):
+    if not b.name.strip(): raise Rule('Enter the company name.')
+    if b.posting_method not in ('real_time', 'batch'): raise Rule('Posting method must be real time or batch.')
+    if not 1 <= b.fiscal_year_start <= 12: raise Rule('Choose the month the financial year starts.')
+    if min(b.cust_terms_days, b.supp_terms_days) < 0 or b.cust_credit_limit < 0: raise Rule('Payment terms and credit limit cannot be negative.')
+    if not b.currency_symbol.strip(): raise Rule('Enter a currency symbol, for example B$.')
+    if b.email and '@' not in b.email: raise Rule('That email address does not look right.')
+
+
+def _profile_values(b: CompanyProfile):
+    v = {k: getattr(b, k) for k in PROFILE}
+    v = {k: (x.strip() or None) if isinstance(x, str) and k not in ('name', 'currency_symbol', 'country', 'business_type', 'posting_method') else x for k, x in v.items()}
+    v['name'] = b.name.strip(); v['currency_symbol'] = b.currency_symbol.strip()[:6]
+    return v
+
+
+@app.get('/api/setup/options')
+def setup_options(c: Ctx = Depends(ctx)):
+    import charts
+    with tx() as cur:
+        comps = all_(cur, "SELECT id, name FROM company ORDER BY id")
+    return {'templates': charts.templates(), 'methods': charts.METHODS, 'business_types': BUSINESS_TYPES, 'companies': comps,
+            'essential': [{'code': a, 'name': n, 'type': t} for a, n, t, _ in charts.CORE]}
+
+
+@app.post('/api/companies')
+def create_company(b: NewCompany, c: Ctx = Depends(ctx)):
+    """Owner only: set up a new company with its details, a starter chart of accounts and default settings."""
+    import charts
+    if c.role != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
+    _check_profile(b)
+    if b.accounting_method != 'accrual':
+        raise Rule('MSB Ledger keeps accrual books (like SQL Account): income when invoiced, expenses when billed.')
+    with tx() as cur:
+        if one(cur, "SELECT 1 FROM company WHERE lower(name)=lower(%s)", b.name.strip()): raise Rule('A company with that name already exists.')
+        base = re.sub(r'[^A-Z0-9]', '', (b.code or b.name.split()[0]).upper())[:10] or 'COMPANY'
+        code, n = base, 1
+        while one(cur, "SELECT 1 FROM company WHERE code=%s", code):
+            n += 1; code = f'{base[:8]}{n}'
+        v = _profile_values(b)
+        first = b.first_period.replace(day=1) if b.first_period else datetime.date.today().replace(day=1)
+        cols = list(v) + ['code', 'industry', 'accounting_method', 'first_period', 'locked_until', 'source_system', 'imported_at']
+        vals = list(v.values()) + [code, b.industry if b.chart_method == 'industry' else None, 'accrual', first,
+                                   first - datetime.timedelta(days=1) if b.lock_before_first_period else None, 'Set up in MSB Ledger', None]
+        cid = one(cur, f"INSERT INTO company({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))}) RETURNING id", *vals)['id']
+        if b.chart_method == 'industry':
+            if b.industry not in charts.INDUSTRY: raise Rule('Choose a type of business for the chart of accounts.')
+            rows = charts.chart(b.industry)
+        elif b.chart_method == 'copy':
+            src = one(cur, "SELECT id FROM company WHERE id=%s", b.copy_from or 0)
+            if not src: raise Rule('Choose the company to copy the chart of accounts from.')
+            rows = [(a['code'], a['name'], a['type'], a['special']) for a in all_(cur, """SELECT code, name, type, special FROM account
+                    WHERE company_id=%s AND active AND parent_id IS NULL AND coalesce(special,'') NOT IN ('CUSTOMER','SUPPLIER','DUE_SISTER') ORDER BY code""", src['id'])]
+        elif b.chart_method == 'build':
+            rows = list(charts.CORE)
+        else:
+            raise Rule('Choose how to set up the chart of accounts.')
+        have_codes, have_special = {r[0] for r in rows}, {r[3] for r in rows if r[3]}
+        for code_, name_, type_, sp in charts.CORE:       # a copied chart may lack an account the posting engine needs
+            if sp and sp not in have_special:
+                while code_ in have_codes: code_ = str(int(code_) + 1)
+                rows.append((code_, name_, type_, sp)); have_codes.add(code_)
+        for code_, name_, type_, sp in rows:
+            cur.execute("INSERT INTO account(company_id,code,name,type,special) VALUES (%s,%s,%s,%s,%s)", (cid, code_, name_, type_, sp))
+        engine.audit(cur, cid, c.user['id'], 'company', cid, 'create', {'chart': b.chart_method, 'industry': b.industry, 'accounts': len(rows)})
+    return {'id': cid, 'code': code, 'accounts': len(rows)}
+
+
+@app.get('/api/company/profile')
+def get_profile(c: Ctx = Depends(company)):
+    with tx() as cur:
+        return one(cur, f"SELECT id, code, {', '.join(PROFILE)}, industry, accounting_method, first_period, costing_method FROM company WHERE id=%s", c.cid)
+
+
+@app.put('/api/company/profile')
+def put_profile(b: CompanyProfile, c: Ctx = Depends(company)):
+    if c.role != 'admin': raise HTTPException(403, 'Only the owner can change company details.')
+    _check_profile(b)
+    v = _profile_values(b)
+    with tx() as cur:
+        if one(cur, "SELECT 1 FROM company WHERE lower(name)=lower(%s) AND id<>%s", v['name'], c.cid): raise Rule('Another company already has that name.')
+        cur.execute(f"UPDATE company SET {', '.join(k + '=%s' for k in v)} WHERE id=%s", (*v.values(), c.cid))
+        engine.audit(cur, c.cid, c.user['id'], 'company', c.cid, 'profile', {})
     return {'ok': True}
 
 
