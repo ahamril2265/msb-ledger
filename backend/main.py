@@ -1056,6 +1056,33 @@ def _no_users(cur):
     return not one(cur, "SELECT 1 FROM app_user LIMIT 1")
 
 
+@app.get('/api/start/companies')
+def start_companies():
+    """Start screen, "Open an existing company": the companies to choose from before signing in (names only)."""
+    ensure_schema()
+    with tx() as cur:
+        return all_(cur, "SELECT id, code, name FROM company ORDER BY name")
+
+
+class CreateWithOwner(NewCompany):
+    owner_username: str
+    owner_password: str
+
+
+@app.post('/api/start/create')
+def start_create(b: CreateWithOwner):
+    """Start screen, "Create a new company" on a set-up system: the wizard is filled in first, then the owner signs in to create it."""
+    ensure_schema()
+    with tx() as cur:
+        u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", b.owner_username.strip().lower())
+        if not u or not bcrypt.checkpw(b.owner_password.encode(), u['password_hash'].encode()):
+            raise HTTPException(401, 'Wrong username or password.')
+        if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
+        made = _create_company(cur, b, u['id'])
+    token = jwt.encode({'uid': u['id'], 'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
+    return {**made, 'token': token, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+
+
 @app.get('/api/setup/status')
 def setup_status():
     """No sign-in needed: tells the pages whether this is a brand-new system (no logins yet), so they show the setup wizard."""
@@ -1065,12 +1092,11 @@ def setup_status():
 
 
 @app.get('/api/setup/options')
-def setup_options(authorization: str = Header('')):
+def setup_options():
+    """Wizard choices (charts, business types, companies to copy a chart from). No sign-in: the wizard runs first and asks
+    for the owner's sign-in only at the end."""
     import charts
     ensure_schema()
-    with tx() as cur:
-        first_run = _no_users(cur)
-    if not first_run: ctx(authorization, None)               # after the first run, only signed-in users
     with tx() as cur:
         comps = all_(cur, "SELECT id, name FROM company ORDER BY id")
     return {'templates': charts.templates(), 'methods': charts.METHODS, 'business_types': BUSINESS_TYPES, 'companies': comps,
@@ -1329,6 +1355,25 @@ def first_run_sample():
     with gzip.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample', 'sample_company.json.gz')) as fh:
         data = json.load(fh)
     return _first_run_load(data)
+
+
+class DeleteCompanyIn(BaseModel):
+    confirm_name: str
+
+
+@app.post('/api/company/delete')
+def delete_company(b: DeleteCompanyIn, c: Ctx = Depends(company)):
+    """Owner only: delete the open company and all its data. Other companies and the logins stay."""
+    import backup
+    _owner(c)
+    with tx() as cur:
+        co = one(cur, "SELECT id, name FROM company WHERE id=%s", c.cid)
+        if b.confirm_name.strip().lower() != co['name'].strip().lower():
+            raise Rule(f'Type the company name exactly ({co["name"]}) to confirm.')
+        cur.execute("SELECT pg_advisory_xact_lock(724003)")
+        counts = backup.delete_company(cur, c.cid)
+        engine.audit(cur, None, c.user['id'], 'company', c.cid, 'delete', {'name': co['name'], 'documents': counts.get('document', 0)})
+    return {'ok': True, 'deleted': co['name'], 'documents': counts.get('document', 0)}
 
 
 class ResetIn(BaseModel):

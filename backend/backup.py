@@ -90,3 +90,21 @@ def load(cur, data):
         cur.execute(f"""SELECT setval(pg_get_serial_sequence('"{r['table_name']}"', '{r['column_name']}'),
                         coalesce((SELECT max("{r['column_name']}") FROM "{r['table_name']}"), 0) + 1, false)""")
     return counts
+
+
+def delete_company(cur, company_id):
+    """Remove one company and everything that belongs to it, leaving other companies and the logins untouched.
+    Child rows without a company column (document lines, payments, pack sizes, order lines) go with their parent."""
+    order = tables(cur)
+    owned = {r['table_name'] for r in cur.execute("""SELECT table_name FROM information_schema.columns
+                                                     WHERE table_schema='public' AND column_name='company_id'""").fetchall()}
+    for t in order:                                   # rows pointing at other rows of the same table: unlink first
+        if t in owned:
+            for c in _self_refs(cur, t):
+                cur.execute(f'UPDATE "{t}" SET "{c}"=NULL WHERE company_id=%s', (company_id,))
+    counts = {}
+    for t in reversed(order):                         # children before parents
+        if t in owned:
+            counts[t] = cur.execute(f'DELETE FROM "{t}" WHERE company_id=%s', (company_id,)).rowcount
+    counts['company'] = cur.execute('DELETE FROM company WHERE id=%s', (company_id,)).rowcount
+    return counts

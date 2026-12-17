@@ -28,7 +28,8 @@ export async function api<T = any>(path: string, opts: { method?: string; body?:
   const c = opts.company ?? session.company()
   if (c) headers['X-Company'] = c
   const res = await fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
-  if (res.status === 401 && path !== '/login') {
+  // an expired sign-in sends you back to sign in; a wrong password typed into a form (sign-in, start screen) just shows its error
+  if (res.status === 401 && path !== '/login' && !path.startsWith('/start/') && !path.startsWith('/setup/')) {
     session.setToken(null)
     window.location.href = `/${PORTAL ?? 'admin'}/login`
   }

@@ -36,7 +36,17 @@ try:
     check('till sells for the new company', me['pos_company_id'] == me['companies'][0]['id'])
     check('no longer a first run', c.get('/api/setup/status').json() == {'first_run': False})
     check('second first-run attempt refused', c.post('/api/setup/first', json={**body, 'name': 'Takeover Sdn Bhd', 'owner_username': 'intruder'}).status_code == 409)
-    check('setup options now need a sign-in', c.get('/api/setup/options').status_code == 401)
+    check('wizard choices open without signing in (the owner signs in at the end)', c.get('/api/setup/options').status_code == 200)
+    lst = c.get('/api/start/companies').json()
+    check('start screen lists company names before sign-in, nothing more', [x['name'] for x in lst] == ['Kedai Contoh Sdn Bhd'] and set(lst[0]) == {'id', 'code', 'name'}, lst)
+    nb = {'name': 'Cawangan Dua Sdn Bhd', 'chart_method': 'industry', 'industry': 'service'}
+    check('create from the start screen: wrong owner password refused', c.post('/api/start/create', json={**nb, 'owner_username': 'boss', 'owner_password': 'nope-nope'}).status_code == 401)
+    check('create from the start screen: non-owner refused', c.post('/api/start/create', json={**nb, 'owner_username': 'books', 'owner_password': 'demo123'}).status_code == 403)
+    check('nothing created by refused attempts', len(c.get('/api/start/companies').json()) == 1)
+    r = c.post('/api/start/create', json={**nb, 'owner_username': 'BOSS', 'owner_password': 'Str0ng-pass'})
+    check('owner signs in at the end and the company is created', r.status_code == 200 and r.json()['token'] and r.json()['user']['username'] == 'boss', r.text)
+    check('...and it appears on the start screen list', 'Cawangan Dua Sdn Bhd' in [x['name'] for x in c.get('/api/start/companies').json()])
+    check('bad company details refused even with the right owner', c.post('/api/start/create', json={'name': '', 'owner_username': 'boss', 'owner_password': 'Str0ng-pass'}).status_code == 400)
     check('owner signs in with the chosen password', c.post('/api/login', json={'username': 'BOSS', 'password': 'Str0ng-pass', 'portal': 'admin'}).status_code == 200)
     check('wrong password refused', c.post('/api/login', json={'username': 'boss', 'password': 'demo123'}).status_code == 401)
     check('sample staff logins work on their pages', all(c.post('/api/login', json={'username': u, 'password': 'demo123', 'portal': p}).status_code == 200
@@ -125,6 +135,26 @@ try:
     tb = c.get('/api/reports/trial-balance', headers={**hs, 'X-Company': str(m['companies'][0]['id'])}).json()
     check('sample signs in as owner/demo123 and its books balance', abs(float(tb['total_debit']) - float(tb['total_credit'])) < 0.005)
     check('sample cannot be loaded over a set-up system', c.post('/api/setup/sample').status_code == 409)
+    # ---- delete a company ----
+    ids = {x['name']: x['id'] for x in m['companies']}
+    hm = {**hs, 'X-Company': str(ids['Mustawa Sdn Bhd'])}; hr = {**hs, 'X-Company': str(ids['Rockwin Sdn Bhd'])}
+    hbk = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'books', 'password': 'demo123'}).json()['token'], 'X-Company': str(ids['Mustawa Sdn Bhd'])}
+    tb_r = c.get('/api/reports/trial-balance', headers=hr).json()
+    check('only the owner can delete a company', c.post('/api/company/delete', headers=hbk, json={'confirm_name': 'Mustawa Sdn Bhd'}).status_code == 403)
+    check('delete needs the exact company name', c.post('/api/company/delete', headers=hm, json={'confirm_name': 'Mustawa'}).status_code == 400)
+    r = c.post('/api/company/delete', headers=hm, json={'confirm_name': 'mustawa sdn bhd'})
+    check('owner deletes a company', r.status_code == 200 and r.json()['deleted'] == 'Mustawa Sdn Bhd' and r.json()['documents'] > 0, r.text)
+    with tx() as cur:
+        left = {t: cur.execute(f'SELECT count(*) n FROM "{t}" WHERE company_id=%s', (ids['Mustawa Sdn Bhd'],)).fetchone()['n']
+                for t in ('account', 'customer', 'supplier', 'item', 'document', 'gl_entry', 'stock_move', 'allocation', 'order_request', 'pos_shift', 'pos_paytype')}
+        orphans = cur.execute("SELECT (SELECT count(*) FROM document_line WHERE document_id NOT IN (SELECT id FROM document)) + (SELECT count(*) FROM item_uom WHERE item_id NOT IN (SELECT id FROM item)) n").fetchone()['n']
+    check('none of its data is left behind', not any(left.values()) and orphans == 0, (left, orphans))
+    check('it is gone from the start screen', [x['name'] for x in c.get('/api/start/companies').json()] == ['Rockwin Sdn Bhd'])
+    check('the other company is untouched', c.get('/api/reports/trial-balance', headers=hr).json() == tb_r)
+    check('logins are kept', c.post('/api/login', json={'username': 'books', 'password': 'demo123'}).status_code == 200)
+    check('the deleted company can no longer be opened', c.get('/api/customers', headers=hm).status_code == 400)
+    r = c.post('/api/company/delete', headers=hr, json={'confirm_name': 'Rockwin Sdn Bhd'})
+    check('the last company can be deleted too', r.status_code == 200 and c.get('/api/start/companies').json() == [] and c.get('/api/setup/status').json() == {'first_run': False})
     check('a backup cannot be opened without signing in once set up', c.post('/api/setup/restore', json=bk).status_code == 409)
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     check('open an existing company: junk refused', c.post('/api/setup/restore', json={'x': 1}).status_code == 400)

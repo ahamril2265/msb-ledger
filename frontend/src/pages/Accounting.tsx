@@ -182,6 +182,38 @@ function BackupReset() {
   )
 }
 
+/** Owner only: delete the open company and all its data (other companies and logins stay). */
+function DeleteCompany() {
+  const { company, me } = useApp()
+  const [open, setOpen] = useState(false); const [typed, setTyped] = useState(''); const [busy, setBusy] = useState(false)
+  const go = async () => {
+    setBusy(true)
+    try {
+      const r = await api<{ deleted: string }>('/company/delete', { body: { confirm_name: typed } })
+      ok(`${r.deleted} deleted`); session.setCompany(''); window.location.href = '/admin/'
+    } finally { setBusy(false) }
+  }
+  const others = me!.companies.length - 1
+  return (
+    <Paper withBorder radius="md" p="md" style={{ borderColor: 'var(--mantine-color-red-light-color)' }}>
+      <Group justify="space-between" wrap="nowrap" align="flex-start">
+        <div><Text fw={700}>Delete this company</Text>
+          <Text size="sm" c="dimmed">Removes {company!.name} with all its documents, customers, suppliers, items, stock and accounts. {others > 0 ? `Your other ${others === 1 ? 'company stays' : `${others} companies stay`}, and so do the logins.` : 'It is your only company: you will be taken to New Company Setup.'}</Text></div>
+        <Button color="red" variant="light" leftSection={<IconTrash size={16} />} onClick={() => { setTyped(''); setOpen(true) }}>Delete…</Button>
+      </Group>
+      <Modal opened={open} onClose={() => setOpen(false)} title={`Delete ${company!.name}?`}>
+        <Stack>
+          <Alert color="red">All of {company!.name}'s data is deleted for good. It can only be brought back by restoring a backup made before now.</Alert>
+          <Text size="sm">Take a backup first (Backup & reset, below) if you might need it.</Text>
+          <TextInput label={`Type the company name to confirm: ${company!.name}`} value={typed} onChange={e => setTyped(e.currentTarget.value)} autoComplete="off" />
+          <Group justify="flex-end"><Button variant="default" onClick={() => setOpen(false)}>Cancel</Button>
+            <Button color="red" loading={busy} disabled={typed.trim().toLowerCase() !== company!.name.trim().toLowerCase()} onClick={go}>Delete company</Button></Group>
+        </Stack>
+      </Modal>
+    </Paper>
+  )
+}
+
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
 
 /** Company details and defaults from the New Company Setup wizard; the owner can change them here. */
@@ -252,6 +284,7 @@ export function Settings() {
               <Button onClick={async () => { await api('/company/settings', { method: 'PUT', body: { currency_symbol: sym } }); ok('Saved'); reload() }}>Save</Button></Group>
           </Paper>
         </Grid.Col>
+        {me!.user.role === 'admin' && <Grid.Col span={12}><DeleteCompany /></Grid.Col>}
         {me!.user.role === 'admin' && <Grid.Col span={12}><BackupReset /></Grid.Col>}
         {['SQL Account', 'Peachtree'].some(x => company.source_system?.startsWith(x)) && <Grid.Col span={12}>
           <Paper withBorder radius="md" p="md">
