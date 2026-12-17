@@ -64,7 +64,7 @@ The company data files and the database (`data/`) are not in git. A fresh clone 
 - Checks: `python test_engine.py` posts every document type in a rolled-back transaction and asserts the ledger balances, the stock value equals the stock account, locks hold, and so on.
 
 ## Things to know
-- **Sample data:** the demo database holds only the two company names plus made-up customers, suppliers, products and transactions (`backend/seed_sample.py`). Nothing from the companies' real books is in it.
+- **Demo database:** `python seed_sample.py --empty --yes` wipes it down to the user logins only, so the owner starts with the New Company Setup wizard. Without `--empty` it loads two companies of made-up sample data instead. Neither contains anything from the companies' real books.
 - **When importing real books:** if the old system's opening balances don't balance, the difference goes to *Opening Balance Suspense* for the accountant to review, never hidden. A customer's balance is always their ledger account (SQL Account's rule), even where the old system's customer list disagrees.
 - Past transactions come in as **opening balances**, not every old document. Payments against them reduce the balance and show as "brought forward" in ageing.
 - **Rockwin's items, stock, customers and suppliers are copied into Mustawa** (`python copy_company.py ROCKWIN MUSTAWA`, or the owner's `/api/admin/copy/ROCKWIN/MUSTAWA`). Stock arrives at Rockwin's cost on one *Stock Transfer In* document, credited to *Due to Rockwin*. Same codes are merged. Safe to re-run. Rockwin itself is unchanged.

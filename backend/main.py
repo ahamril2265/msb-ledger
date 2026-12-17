@@ -134,7 +134,7 @@ def me(c: Ctx = Depends(ctx)):
     with tx() as cur:
         comps = all_(cur, """SELECT id, code, name, currency_symbol, locked_until, source_system, imported_at, posting_method, fiscal_year_start,
                               first_period, cust_terms_days, cust_credit_limit, supp_terms_days FROM company ORDER BY id""")
-    pos = next((x['id'] for x in comps if x['code'] == POS_COMPANY), None)
+    pos = next((x['id'] for x in comps if x['code'] == POS_COMPANY), comps[0]['id'] if comps else None)
     return {'user': c.user, 'permissions': sorted(ROLES[c.role]), 'sees_cost': c.role in SEES_COST, 'companies': comps, 'pos_company_id': pos}
 
 
@@ -708,8 +708,9 @@ def pos_ctx(c: Ctx = Depends(company)) -> Ctx:
     """Till access: cashier, counter sales or owner, and only for the till's company."""
     c.need('pos') if c.role == 'cashier' else c.need('sales')
     with tx() as cur:
-        if one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'] != POS_COMPANY:
-            raise HTTPException(400, f'The till runs for {POS_COMPANY} only.')
+        till = one(cur, "SELECT id, name FROM company WHERE code=%s", POS_COMPANY) or one(cur, "SELECT id, name FROM company ORDER BY id LIMIT 1")
+        if c.cid != till['id']:
+            raise HTTPException(400, f"The till runs for {till['name']} only.")
         _ensure_paytypes(cur, c.cid)
     return c
 
@@ -1180,4 +1181,7 @@ if os.path.isdir(DIST):
         # a real file (favicon, icons) if there is one inside dist, otherwise the app page (/admin, /sales, /pos, ...)
         f = os.path.realpath(os.path.join(DIST, path))
         ok_file = path and f.startswith(_ROOT + os.sep) and os.path.isfile(f)
-        return FileResponse(f if ok_file else os.path.join(DIST, 'index.html'))
+        if ok_file and not f.endswith('index.html'):
+            return FileResponse(f)                       # hashed assets: safe to cache
+        # the page shell names the current script files, so browsers must re-check it after every deployment
+        return FileResponse(os.path.join(DIST, 'index.html'), headers={'Cache-Control': 'no-cache'})

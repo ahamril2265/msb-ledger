@@ -21,12 +21,14 @@ The commands below use `$env:...` for one-off runs. Putting the same values in `
 ## 2. Load the data into Neon (on the office PC)
 Pick one.
 
-**For the demo / judges: sample data only (recommended).** Wipes Neon and fills it with the two company names plus made-up customers, products and three months of activity. No real company data.
+**For the demo / judges: empty start (current choice).** Wipes Neon and leaves only the user logins. The first time the owner signs in to `/admin`, the New Company Setup wizard opens. No company data at all.
 ```powershell
-$env:DATABASE_URL = "<direct connection string>"
-cd E:\MSB\msb-ledger\backend; python seed_sample.py --yes
+$env:DATABASE_URL = Read-Host -MaskInput "Neon DIRECT connection string"
+cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes
 ```
-Run it again any time to reset the demo.
+Run it again any time to reset to an empty system.
+
+**Sample data instead:** the same command without `--empty` fills Neon with two companies of made-up customers, products and three months of activity (takes about 25 minutes over the internet).
 
 **A. Copy everything from this PC** (real data: not for the demo) (the imported data plus everything entered so far):
 ```powershell

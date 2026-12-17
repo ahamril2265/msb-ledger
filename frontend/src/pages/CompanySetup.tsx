@@ -60,7 +60,7 @@ export default function CompanySetup() {
   const [done, setDone] = useState<{ id: number; code: string; accounts: number } | null>(null)
   const set = (patch: Partial<Form>) => { setF(x => ({ ...x, ...patch })); setErr('') }
   useEffect(() => { api<Options>('/setup/options').then(o => { setOpt(o); if (o.companies[0]) set({ copy_from: o.companies[0].id }) }) }, [])
-  const first = me!.companies.length === 0
+  const [first] = useState(me!.companies.length === 0)
   const tpl = opt?.templates.find(t => t.key === f.industry)
   const firstPeriod = `${f.first_year}-${String(f.first_month).padStart(2, '0')}-01`
   const fyEnd = MONTHS[(f.fiscal_year_start + 10) % 12]
@@ -98,7 +98,7 @@ export default function CompanySetup() {
         <List.Item>Add <b>bank accounts</b> or other accounts you need under Chart of accounts.</List.Item>
         {f.lock_before_first_period && <List.Item>Nothing dated before {MONTHS[f.first_month - 1]} {f.first_year} can be posted. Change this under Settings → Period lock.</List.Item>}
       </List>
-      <Group justify="flex-end"><Button variant="default" onClick={() => nav('/settings')}>Back to settings</Button><Button onClick={open}>Open {f.name}</Button></Group>
+      <Group justify="flex-end">{!first && <Button variant="default" onClick={() => nav('/settings')}>Back to settings</Button>}<Button onClick={open}>Open {f.name}</Button></Group>
     </Paper>
   )
 
