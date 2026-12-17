@@ -23,7 +23,7 @@ Pick one.
 
 **For the demo / judges: empty start (current choice).** Wipes Neon and leaves only the user logins. The first time the owner signs in to `/admin`, the New Company Setup wizard opens. No company data at all.
 ```powershell
-$env:DATABASE_URL = Read-Host -MaskInput "Neon DIRECT connection string"
+$env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes
 ```
 Run it again any time to reset to an empty system.
