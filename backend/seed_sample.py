@@ -88,10 +88,10 @@ def build(cur, with_companies=True):
     here = os.path.dirname(__file__)
     cur.execute(open(os.path.join(here, 'schema.sql')).read())
     cur.execute(open(os.path.join(here, 'migrations.sql')).read())
+    if not with_companies: return None       # brand-new system: no logins either; the setup wizard creates the owner
     h = bcrypt.hashpw(DEMO_PASSWORD.encode(), bcrypt.gensalt()).decode()
     for u, n, r in USERS:
         cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)", (u, n, r, h))
-    if not with_companies: return None
     as_at = (datetime.date.today().replace(day=1) - datetime.timedelta(days=95)).replace(day=1)   # before the demo activity
     for n, (code, name) in enumerate(COMPANIES):
         cid = one(cur, "INSERT INTO company(code,name,source_system,source_file) VALUES (%s,%s,'Sample data','seed_sample.py') RETURNING id", code, name)['id']
@@ -166,12 +166,12 @@ def expenses(cur, code):
 if __name__ == '__main__':
     empty = '--empty' in sys.argv
     if '--yes' not in sys.argv:
-        what = 'leaves only the user logins (the owner then sets up the first company)' if empty else 'fills it with sample data'
+        what = 'leaves it completely empty (the first visit to /admin runs the setup wizard, which creates the owner login)' if empty else 'fills it with sample data'
         sys.exit(f"This DELETES everything in {DSN.split('@')[-1].split('?')[0]} and {what}.\nRun again with --yes to go ahead.")
     with tx() as cur:
         build(cur, with_companies=not empty)
     if empty:
-        sys.exit(f"Fresh start ready: no companies, {len(USERS)} logins. Sign in to /admin as owner to run the company setup.")
+        sys.exit("Fresh start ready: no companies and no logins. Open /admin to run the setup wizard; it creates the owner login at the end.")
     for code, _ in COMPANIES:
         with tx() as cur:
             seed_demo.seed_company(cur, code)

@@ -19,7 +19,7 @@ cd E:\MSB\msb-ledger\frontend; npm install; npm run build
 ```
 After any change to the web screens, run `npm run build` in `frontend` again.
 
-Open http://localhost:8040 and choose your page. Each page has its own address and sign-in, and only lets in its own roles (the owner can open all three). The sign-in pages don't show any logins. The demo logins below all use the password `demo123`. Change them before real use.
+Open http://localhost:8040 and choose your page. Each page has its own address and sign-in, and only lets in its own roles (the owner can open all three). The sign-in pages don't show any logins. On a brand-new system there are no logins yet: `/admin` opens the setup wizard instead of a sign-in page, and its last step creates the owner's login (and, if ticked, the sample staff logins below, password `demo123`). The `owner` login in the table is only created by `setup_db.py` / `seed_sample.py` without `--empty`.
 
 | Page | Address | Logins | What it is |
 |---|---|---|---|
@@ -64,7 +64,7 @@ The company data files and the database (`data/`) are not in git. A fresh clone 
 - Checks: `python test_engine.py` posts every document type in a rolled-back transaction and asserts the ledger balances, the stock value equals the stock account, locks hold, and so on.
 
 ## Things to know
-- **Demo database:** `python seed_sample.py --empty --yes` wipes it down to the user logins only, so the owner starts with the New Company Setup wizard. Without `--empty` it loads two companies of made-up sample data instead. Neither contains anything from the companies' real books.
+- **Demo database:** `python seed_sample.py --empty --yes` wipes it completely (no companies, no logins), so the first visit to `/admin` runs the setup wizard, which creates the owner login at the end. Until then `/sales` and `/pos` say the system isn't set up yet. Without `--empty` it loads two companies of made-up sample data instead. Neither contains anything from the companies' real books.
 - **When importing real books:** if the old system's opening balances don't balance, the difference goes to *Opening Balance Suspense* for the accountant to review, never hidden. A customer's balance is always their ledger account (SQL Account's rule), even where the old system's customer list disagrees.
 - Past transactions come in as **opening balances**, not every old document. Payments against them reduce the balance and show as "brought forward" in ageing.
 - **Rockwin's items, stock, customers and suppliers are copied into Mustawa** (`python copy_company.py ROCKWIN MUSTAWA`, or the owner's `/api/admin/copy/ROCKWIN/MUSTAWA`). Stock arrives at Rockwin's cost on one *Stock Transfer In* document, credited to *Due to Rockwin*. Same codes are merged. Safe to re-run. Rockwin itself is unchanged.

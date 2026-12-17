@@ -21,7 +21,7 @@ The commands below use `$env:...` for one-off runs. Putting the same values in `
 ## 2. Load the data into Neon (on the office PC)
 Pick one.
 
-**For the demo / judges: empty start (current choice).** Wipes Neon and leaves only the user logins. The first time the owner signs in to `/admin`, the New Company Setup wizard opens. No company data at all.
+**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` opens the New Company Setup wizard (no sign-in); its last step creates the owner login. Whoever finishes it first becomes the owner, so run the wizard yourself (or let the judges) soon after resetting.
 ```powershell
 $env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes

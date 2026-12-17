@@ -1041,9 +1041,25 @@ def _profile_values(b: CompanyProfile):
     return v
 
 
+def _no_users(cur):
+    return not one(cur, "SELECT 1 FROM app_user LIMIT 1")
+
+
+@app.get('/api/setup/status')
+def setup_status():
+    """No sign-in needed: tells the pages whether this is a brand-new system (no logins yet), so they show the setup wizard."""
+    ensure_schema()
+    with tx() as cur:
+        return {'first_run': _no_users(cur)}
+
+
 @app.get('/api/setup/options')
-def setup_options(c: Ctx = Depends(ctx)):
+def setup_options(authorization: str = Header('')):
     import charts
+    ensure_schema()
+    with tx() as cur:
+        first_run = _no_users(cur)
+    if not first_run: ctx(authorization, None)               # after the first run, only signed-in users
     with tx() as cur:
         comps = all_(cur, "SELECT id, name FROM company ORDER BY id")
     return {'templates': charts.templates(), 'methods': charts.METHODS, 'business_types': BUSINESS_TYPES, 'companies': comps,
@@ -1053,12 +1069,17 @@ def setup_options(c: Ctx = Depends(ctx)):
 @app.post('/api/companies')
 def create_company(b: NewCompany, c: Ctx = Depends(ctx)):
     """Owner only: set up a new company with its details, a starter chart of accounts and default settings."""
-    import charts
     if c.role != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
+    with tx() as cur:
+        return _create_company(cur, b, c.user['id'])
+
+
+def _create_company(cur, b: NewCompany, user_id):
+    import charts
     _check_profile(b)
     if b.accounting_method != 'accrual':
         raise Rule('MSB Ledger keeps accrual books (like SQL Account): income when invoiced, expenses when billed.')
-    with tx() as cur:
+    if True:
         if one(cur, "SELECT 1 FROM company WHERE lower(name)=lower(%s)", b.name.strip()): raise Rule('A company with that name already exists.')
         base = re.sub(r'[^A-Z0-9]', '', (b.code or b.name.split()[0]).upper())[:10] or 'COMPANY'
         code, n = base, 1
@@ -1089,8 +1110,43 @@ def create_company(b: NewCompany, c: Ctx = Depends(ctx)):
                 rows.append((code_, name_, type_, sp)); have_codes.add(code_)
         for code_, name_, type_, sp in rows:
             cur.execute("INSERT INTO account(company_id,code,name,type,special) VALUES (%s,%s,%s,%s,%s)", (cid, code_, name_, type_, sp))
-        engine.audit(cur, cid, c.user['id'], 'company', cid, 'create', {'chart': b.chart_method, 'industry': b.industry, 'accounts': len(rows)})
+        engine.audit(cur, cid, user_id, 'company', cid, 'create', {'chart': b.chart_method, 'industry': b.industry, 'accounts': len(rows)})
     return {'id': cid, 'code': code, 'accounts': len(rows)}
+
+
+STAFF_LOGINS = [('books', 'Bookkeeper', 'bookkeeper'), ('counter', 'Counter Sales', 'sales'), ('store', 'Storekeeper', 'store'),
+                ('ali', 'Ali (Field Sales)', 'field_sales'), ('siti', 'Siti (Field Sales)', 'field_sales'), ('till1', 'Nur (Cashier)', 'cashier')]
+
+
+class FirstRun(NewCompany):
+    owner_username: str
+    owner_full_name: str = 'Business Owner'
+    owner_password: str
+    staff_logins: bool = False            # also create sample staff logins (password demo123) so every page can be tried
+
+
+@app.post('/api/setup/first')
+def first_run(b: FirstRun):
+    """No sign-in needed, but only on a brand-new system: sets up the first company and creates the owner's login."""
+    ensure_schema()
+    u = b.owner_username.strip().lower()
+    if not re.fullmatch(r'[a-z0-9._-]{3,30}', u): raise Rule('Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.')
+    if len(b.owner_password) < 8: raise Rule('Password: at least 8 characters.')
+    if b.owner_password.lower() in (u, 'password', '12345678', 'demo1234'): raise Rule('Choose a harder password.')
+    if b.staff_logins and u in {x[0] for x in STAFF_LOGINS}: raise Rule(f'"{u}" is one of the sample staff logins. Choose another username.')
+    with tx() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(724002)")          # two browsers finishing at once: only the first wins
+        if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
+        uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,'admin',%s) RETURNING id",
+                  u, b.owner_full_name.strip() or 'Business Owner', bcrypt.hashpw(b.owner_password.encode(), bcrypt.gensalt()).decode())['id']
+        made = _create_company(cur, b, uid)
+        if b.staff_logins:
+            h = bcrypt.hashpw(b'demo123', bcrypt.gensalt()).decode()
+            for un, fn, role in STAFF_LOGINS:
+                cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)", (un, fn, role, h))
+        user = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s", uid)
+    token = jwt.encode({'uid': uid, 'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
+    return {**made, 'token': token, 'user': user}
 
 
 @app.get('/api/company/profile')

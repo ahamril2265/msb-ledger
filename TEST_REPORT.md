@@ -5,6 +5,8 @@ The full log is in [TEST_RESULTS.txt](TEST_RESULTS.txt). Re-run with:
 ```powershell
 cd E:\MSB\msb-ledger\backend; $env:MSB_DSN="host=localhost port=5434 dbname=msbledger_test user=msb"; python setup_db.py --reset; python seed_demo.py; python test_system.py
 ```
+Also: `python test_first_run.py` (23 checks: the login-free first run on a scratch empty database it creates and drops), and `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
+
 The tests run on a **separate test database** (`msbledger_test`), so the demo data is untouched. The script refuses to run against any other database.
 
 ## What was tested

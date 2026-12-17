@@ -1,23 +1,24 @@
 # MSB Ledger: demo script (empty start, about 10 minutes)
 
-**The system starts empty.** There is no company data: only the user logins. The owner sets up the company first, so judges see the whole journey from a blank system. To reset after a rehearsal: `python seed_sample.py --empty --yes` (DEPLOY.md, step 2).
+**The system starts empty.** No company data and no logins. Opening `/admin` goes straight into setup (no sign-in page); the last step creates the owner's login, so judges see the whole journey from a blank system. To reset after a rehearsal: `python seed_sample.py --empty --yes` (DEPLOY.md, step 2).
 
 **Pitch (20 s):** Two companies run on two different systems: Rockwin on SQL Account and Mustawa on Peachtree 2005. MSB Ledger brings both into one place with SQL Account's accounting rules, and adds what Peachtree did better: guided company setup and profit on every sale.
 
-**Logins** (password `demo123`; they're in the README, not on the sign-in pages):
+**Logins:** none exist until setup finishes. In the wizard's *Your login* step, choose the owner's username and password, and leave *Also create sample staff logins* ticked so every page can be tried (password `demo123`):
 | Page | Login | Role |
 |---|---|---|
-| `/admin` | `owner` | Owner: everything |
+| `/admin` | the owner you create | Owner: everything |
 | `/admin` | `books`, `counter`, `store` | Bookkeeper, counter sales, storekeeper |
 | `/sales` | `ali`, `siti` | Field salespeople |
 | `/pos` | `till1` | Cashier (sells for the first company set up) |
 
-1. **Company setup (2 min).** Open `/admin`, sign in as `owner`. The New Company Setup wizard opens by itself, following Peachtree's:
+1. **Company setup (2.5 min).** Open `/admin`: no sign-in page, the New Company Setup wizard opens by itself, following Peachtree's:
    - *Company*: name (for example Mustawa Sdn Bhd), business type, registration no., address. Next with an empty name is refused.
    - *Chart of accounts*: pick *Distribution company* and click *View chart of accounts*: the accounts posting needs are marked. (Also offered: copy a company's chart, or only the essentials.)
    - *Accounting method*: accrual, as in SQL Account. *Posting method*: real time (or batch: drafts first, reviewed, then posted).
    - *Accounting periods*: financial-year start and first month of data; earlier dates are blocked. *Defaults*: customer and supplier terms, credit limit, currency.
-   - *Finish* → *Open*. The dashboard is empty and ready.
+   - *Your login*: owner name, username and password (typed twice); sample staff logins ticked.
+   - *Finish*: you're signed in as the owner → *Open*. The dashboard is empty and ready. Sign out and back in to show the sign-in page now makes sense.
 2. **Opening position (1 min).** *Journal entries → New*: bank 50,000 Dr / Share Capital 50,000 Cr → *Save & post*. The dashboard's Cash & bank shows 50,000.
 3. **Masters (1.5 min).** *Suppliers → New* (terms default from setup). *Items & stock → New item*: code, price, a pack size (e.g. BAG of 300) and a barcode. *Customers → New*: terms and credit limit already filled in from setup; each customer gets its own ledger account.
 4. **Buying stock (1 min).** *Purchase orders → New* → *Make goods received* → *Make purchase invoice*. *Items & stock* shows the quantity and the weighted average cost.
