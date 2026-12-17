@@ -28,7 +28,8 @@
 8. **Reports (45 s).** *Reports → Profit & loss*: sales, cost of goods sold on every sale, gross profit. *Balance sheet*: "assets = liabilities + equity". *Stock value* equals the stock account.
 9. **A second company (optional, 45 s).** Company picker → *+ Set up a new company…* → *Copy the chart of accounts from an existing company*. The picker now offers *Both companies (combined)*.
 
-10. **Running it for real (1 min).** *Users & logins* → *New login*: a cashier for the till, with role, password and which page they sign in at. *Settings → Backup & reset*: download a backup (one file with everything), restore it, or reset back to the start screen.
+10. **Sign out (15 s).** The Office page returns to the start screen: *Open an existing company* signs in and lists the companies to choose from, like Peachtree's Open dialog.
+11. **Running it for real (1 min).** *Users & logins* → *New login*: a cashier for the till, with role, password and which page they sign in at. *Settings → Backup & reset*: download a backup (one file with everything), restore it, or reset back to the start screen.
 
 **Tips**
 - Every dropdown is searchable: type a code or part of a name, then press Enter.

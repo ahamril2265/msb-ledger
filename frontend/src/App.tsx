@@ -19,6 +19,7 @@ import Pos from './pages/Pos'
 import CompanySetup from './pages/CompanySetup'
 import Users from './pages/Users'
 import StartScreen from './pages/StartScreen'
+import OpenCompany from './pages/OpenCompany'
 
 const ALLOWED: Record<string, string[]> = {
   admin: ['admin', 'bookkeeper', 'sales', 'store'],
@@ -39,7 +40,8 @@ export default function App() {
     ? <StartScreen onSignedIn={() => setFirstRun(false)} />
     : <Center h="100vh" p="md"><Stack align="center"><Text ta="center">MSB Ledger hasn't been set up yet. Open the Office page to set up the company and the owner login.</Text>
         <Button component="a" href="/admin">Go to the Office page</Button></Stack></Center>
-  if (!session.token()) return <Routes><Route path="*" element={<Login />} /></Routes>
+  // the Office page opens on the Peachtree-style start screen; the other pages go straight to their sign-in
+  if (!session.token()) return portal === 'admin' ? <StartScreen setUp /> : <Routes><Route path="*" element={<Login />} /></Routes>
   if (!me) return <Center h="100vh"><Loader /></Center>
   if (!ALLOWED[portal].includes(me.user.role)) return (
     <Center h="100vh"><Stack align="center"><Text>{me.user.full_name} can't use this page.</Text><Button onClick={logout}>Sign in as someone else</Button></Stack></Center>
@@ -83,6 +85,7 @@ export default function App() {
         <Route path="/accounts/:id" element={<Ledger />} />
         <Route path="/bank" element={<BankRec />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/open" element={<OpenCompany />} />
         <Route path="/users" element={me.user.role === 'admin' ? <Users /> : <Navigate to={home} replace />} />
         <Route path="/setup" element={me.user.role === 'admin' ? <CompanySetup /> : <Navigate to={home} replace />} />
         <Route path="/reports/:name?" element={<Reports />} />
