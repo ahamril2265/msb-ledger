@@ -78,3 +78,13 @@ CREATE TABLE IF NOT EXISTS audit_pack (
   updated_at timestamptz NOT NULL DEFAULT now(), finalized_by int REFERENCES app_user, finalized_at timestamptz
 );
 CREATE INDEX IF NOT EXISTS audit_pack_company ON audit_pack(company_id);
+
+-- Product categories: each company keeps its own list; items pick one (item.item_group holds the name)
+CREATE TABLE IF NOT EXISTS item_category (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company, name text NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS item_category_name ON item_category (company_id, upper(name));
+INSERT INTO item_category (company_id, name)
+  SELECT DISTINCT ON (company_id, upper(trim(item_group))) company_id, trim(item_group) FROM item
+  WHERE coalesce(trim(item_group), '') <> '' ORDER BY company_id, upper(trim(item_group)), trim(item_group)
+  ON CONFLICT DO NOTHING;

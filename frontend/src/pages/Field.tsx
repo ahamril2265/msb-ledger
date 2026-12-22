@@ -30,9 +30,9 @@ function Shell({ title, back, children }: { title: string; back?: string; childr
 }
 
 function StockSearch({ onAdd }: { onAdd?: (it: any) => void }) {
-  const { money, companyId } = useApp()
+  const { money, companyId, tick } = useApp()
   const [q, setQ] = useState(''); const [dq] = useDebouncedValue(q, 250); const [rows, setRows] = useState<any[]>([])
-  useEffect(() => { api(`/items?q=${encodeURIComponent(dq)}`).then(r => setRows(r.slice(0, 40))) }, [dq, companyId])
+  useEffect(() => { api(`/items?q=${encodeURIComponent(dq)}`).then(r => setRows(r.slice(0, 40))) }, [dq, companyId, tick])
   return (
     <>
       <TextInput size="md" leftSection={<IconSearch size={18} />} placeholder="Search item, code or barcode" value={q} onChange={e => setQ(e.currentTarget.value)} mb="sm" />
@@ -129,8 +129,8 @@ export function FieldOrder() {
 }
 
 export function FieldMine() {
-  const nav = useNavigate(); const { money, companyId } = useApp(); const [rows, setRows] = useState<any[]>([])
-  useEffect(() => { api('/requests').then(setRows) }, [companyId])
+  const nav = useNavigate(); const { money, companyId, tick } = useApp(); const [rows, setRows] = useState<any[]>([])
+  useEffect(() => { api('/requests').then(setRows) }, [companyId, tick])
   return (
     <Shell title="My orders" back="/">
       <Stack gap={8}>
@@ -152,8 +152,8 @@ export function FieldMine() {
 }
 
 export function FieldRequest() {
-  const { id } = useParams(); const { money } = useApp(); const [r, setR] = useState<any>(null)
-  useEffect(() => { api(`/requests/${id}`).then(setR) }, [id])
+  const { id } = useParams(); const { money, tick } = useApp(); const [r, setR] = useState<any>(null)
+  useEffect(() => { api(`/requests/${id}`).then(setR) }, [id, tick])
   if (!r) return null
   return (
     <Shell title={r.req_no} back="/mine">

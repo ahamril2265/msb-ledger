@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Alert, Badge, Button, Grid, Group, NavLink, Paper, Table, Text, Title } from '@mantine/core'
 import { DateInput } from '@mantine/dates'
@@ -28,21 +28,23 @@ const yearStart = (startMonth = 1) => {
 }
 
 export default function Reports() {
-  const { name } = useParams(); const nav = useNavigate(); const { can, companyId, company, money } = useApp()
+  const { name } = useParams(); const nav = useNavigate(); const { can, companyId, company, money, tick } = useApp()
   const list = REPORTS.filter(r => can(r.perm))
   const rep = list.find(r => r.key === name) || list[0]
   const [partyId, setPartyId] = useState<number | null>(Number(new URLSearchParams(window.location.search).get('party')) || null)
   const [from, setFrom] = useState(yearStart(company?.fiscal_year_start)); const [to, setTo] = useState(iso(new Date())); const [data, setData] = useState<any>(null)
+  const lastKey = useRef('')
   useEffect(() => {
     if (!rep) return
-    setData(null)
     const p = new URLSearchParams(rep.q || '')
     if (rep.dates === 'range') { p.set('date_from', from); p.set('date_to', to) }
     if (rep.dates === 'asat') p.set('as_at', to)
     if (companyId === 'ALL') p.set('company', 'ALL')
     if (rep.party) { if (!partyId || companyId === 'ALL') return; p.set('party_id', String(partyId)) }
-    api(`/reports/${rep.api || rep.key}?${p}`).then(setData)
-  }, [rep?.key, from, to, companyId, partyId])
+    const key = `${rep.api || rep.key}?${p}`
+    if (key !== lastKey.current) { setData(null); lastKey.current = key }      // a background refresh reloads in place
+    api(`/reports/${key}`, { quiet: true }).then(setData).catch(() => {})
+  }, [rep?.key, from, to, companyId, partyId, tick])
   if (!rep) return <Alert>No reports available for your role.</Alert>
   const all = companyId === 'ALL'
   return (

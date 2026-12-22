@@ -107,7 +107,8 @@ def _source_type(cur, doc):
     return one(cur, "SELECT doc_type FROM document WHERE id=%s", doc['source_doc_id'])['doc_type']
 
 
-def post(cur, doc_id, user_id=None):
+def post(cur, doc_id, user_id=None, allow_locked=False):
+    """allow_locked: only for beginning balances, which are dated before the first open period on purpose."""
     doc = one(cur, "SELECT * FROM document WHERE id=%s FOR UPDATE", doc_id)
     if doc['status'] == 'posted':
         raise Rule("This document is already posted.")
@@ -116,7 +117,7 @@ def post(cur, doc_id, user_id=None):
     cid, t = doc['company_id'], doc['doc_type']
     lines = all_(cur, "SELECT * FROM document_line WHERE document_id=%s ORDER BY seq", doc_id)
     total = r2(sum(D(l['amount']) for l in lines)) if t not in ('OR', 'PV', 'TR', 'JE', 'OB') else r2(doc['total'])
-    if t not in NON_POSTING:
+    if t not in NON_POSTING and not allow_locked:
         check_period(cur, cid, doc['doc_date'])
     if t in ('IV', 'CS', 'CN', 'DN', 'PI', 'GR', 'DO', 'QT', 'SO', 'PO') and not lines:
         raise Rule("Add at least one line.")
@@ -230,12 +231,12 @@ def post(cur, doc_id, user_id=None):
     return total
 
 
-def cancel(cur, doc_id, user_id=None):
+def cancel(cur, doc_id, user_id=None, allow_locked=False):
     """Cancel a posted document: reverse its ledger and stock effects (stock back at the cost it moved at)."""
     doc = one(cur, "SELECT * FROM document WHERE id=%s FOR UPDATE", doc_id)
     if doc['status'] == 'cancelled': raise Rule("Already cancelled.")
     if doc['status'] == 'posted' and doc['doc_type'] not in NON_POSTING:
-        check_period(cur, doc['company_id'], doc['doc_date'])
+        if not allow_locked: check_period(cur, doc['company_id'], doc['doc_date'])
         if one(cur, "SELECT 1 FROM allocation WHERE from_doc_id=%s OR to_doc_id=%s LIMIT 1", doc_id, doc_id):
             raise Rule("Remove the payment matching for this document first.")
         if one(cur, "SELECT 1 FROM document WHERE source_doc_id=%s AND status='posted' LIMIT 1", doc_id):

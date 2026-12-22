@@ -19,11 +19,11 @@ const roleColor: Record<string, string> = { admin: 'red', bookkeeper: 'violet', 
 
 /** Owner only: create employee logins, change their role, reset passwords, switch logins off. */
 export default function Users() {
-  const { me } = useApp()
+  const { me, tick } = useApp()
   const [d, setD] = useState<Data | null>(null); const [edit, setEdit] = useState<(User & { password?: string; isNew?: boolean }) | null>(null)
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
   const load = () => api<Data>('/users').then(setD)
-  useEffect(() => { load() }, [])
+  useEffect(() => { load() }, [tick])
   if (!d) return null
   const roles = Object.entries(d.roles).map(([value, label]) => ({ value, label }))
   const open = (u?: User) => { setErr(''); setEdit(u ? { ...u, password: '' } : { id: 0, username: '', full_name: '', role: 'sales', active: true, password: '', isNew: true }) }

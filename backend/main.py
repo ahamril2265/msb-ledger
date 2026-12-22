@@ -338,6 +338,7 @@ class ItemIn(BaseModel):
 def save_item(b: ItemIn, c: Ctx = Depends(company)):
     c.need('stock')
     with tx() as cur:
+        b.item_group = _category(cur, c.cid, b.item_group)
         im = importer.Importer(cur, one(cur, "SELECT code FROM company WHERE id=%s", c.cid)['code'])
         uoms = [(b.base_uom, 1, b.sell_price, b.barcode)] + [(u['uom'], u['rate'], u.get('price') or 0, u.get('barcode')) for u in b.uoms if u.get('uom') and D(u.get('rate')) != 1]
         iid = im.item(b.code.upper(), b.description, b.item_group, uoms, b.barcode, b.reorder_level)
@@ -345,8 +346,78 @@ def save_item(b: ItemIn, c: Ctx = Depends(company)):
         return {'id': iid}
 
 
+# ---------------- product categories ----------------
+def _sync_categories(cur, cid):
+    """Categories that items already use (e.g. after an import) join the list."""
+    cur.execute("""INSERT INTO item_category (company_id, name) SELECT DISTINCT ON (upper(trim(item_group))) %s, trim(item_group) FROM item
+                   WHERE company_id=%s AND coalesce(trim(item_group),'') <> '' ORDER BY upper(trim(item_group)), trim(item_group) ON CONFLICT DO NOTHING""", (cid, cid))
+
+
+def _category(cur, cid, name):
+    """An item's category must be one of the company's categories (or none)."""
+    if not (name or '').strip(): return None
+    row = one(cur, "SELECT name FROM item_category WHERE company_id=%s AND upper(name)=upper(%s)", cid, name.strip())
+    if not row: raise Rule(f'"{name.strip()}" is not one of your product categories. Add it to the list first (Items & stock → Categories).')
+    return row['name']
+
+
+class CategoryIn(BaseModel):
+    name: str
+
+
+@app.get('/api/item-categories')
+def list_categories(c: Ctx = Depends(company)):
+    if not (c.can('stock') or c.can('stock_view') or c.can('sales')): c.need('stock')
+    with tx() as cur:
+        _sync_categories(cur, c.cid)
+        return all_(cur, """SELECT k.id, k.name, (SELECT count(*) FROM item i WHERE i.company_id=k.company_id AND upper(trim(i.item_group))=upper(k.name)) items
+                            FROM item_category k WHERE k.company_id=%s ORDER BY upper(k.name)""", c.cid)
+
+
+@app.post('/api/item-categories')
+def add_category(b: CategoryIn, c: Ctx = Depends(company)):
+    c.need('stock')
+    name = ' '.join(b.name.split())[:60]
+    if not name: raise Rule('Give the category a name.')
+    with tx() as cur:
+        if one(cur, "SELECT 1 FROM item_category WHERE company_id=%s AND upper(name)=upper(%s)", c.cid, name): raise Rule(f'The category "{name}" already exists.')
+        kid = one(cur, "INSERT INTO item_category (company_id, name) VALUES (%s,%s) RETURNING id", c.cid, name)['id']
+        engine.audit(cur, c.cid, c.user['id'], 'item_category', kid, 'create', {'name': name})
+    return {'id': kid, 'name': name}
+
+
+@app.put('/api/item-categories/{kid}')
+def rename_category(kid: int, b: CategoryIn, c: Ctx = Depends(company)):
+    """Renaming a category renames it on every item in it."""
+    c.need('stock')
+    name = ' '.join(b.name.split())[:60]
+    if not name: raise Rule('Give the category a name.')
+    with tx() as cur:
+        k = one(cur, "SELECT * FROM item_category WHERE id=%s AND company_id=%s", kid, c.cid)
+        if not k: raise HTTPException(404)
+        if one(cur, "SELECT 1 FROM item_category WHERE company_id=%s AND upper(name)=upper(%s) AND id<>%s", c.cid, name, kid): raise Rule(f'The category "{name}" already exists.')
+        cur.execute("UPDATE item SET item_group=%s WHERE company_id=%s AND upper(trim(item_group))=upper(%s)", (name, c.cid, k['name']))
+        n = cur.rowcount
+        cur.execute("UPDATE item_category SET name=%s WHERE id=%s", (name, kid))
+        engine.audit(cur, c.cid, c.user['id'], 'item_category', kid, 'rename', {'from': k['name'], 'to': name, 'items': n})
+    return {'ok': True, 'items_renamed': n}
+
+
+@app.delete('/api/item-categories/{kid}')
+def delete_category(kid: int, c: Ctx = Depends(company)):
+    c.need('stock')
+    with tx() as cur:
+        k = one(cur, "SELECT * FROM item_category WHERE id=%s AND company_id=%s", kid, c.cid)
+        if not k: raise HTTPException(404)
+        n = one(cur, "SELECT count(*) n FROM item WHERE company_id=%s AND upper(trim(item_group))=upper(%s)", c.cid, k['name'])['n']
+        if n: raise Rule(f'{n} item{"s are" if n > 1 else " is"} in this category. Move {"them" if n > 1 else "it"} to another category first.')
+        cur.execute("DELETE FROM item_category WHERE id=%s", (kid,))
+        engine.audit(cur, c.cid, c.user['id'], 'item_category', kid, 'delete', {'name': k['name']})
+    return {'ok': True}
+
+
 @app.get('/api/accounts')
-def accounts(all: bool = False, c: Ctx = Depends(company)):
+def accounts(all: bool = False, parties: bool = False, c: Ctx = Depends(company)):
     """Account list for pickers (active accounts only). Till and field roles don't use it at all; balances (bank, sales,
     profit) only for roles that do the accounting. all=1 (accounting roles): inactive accounts too, with what may be done."""
     if c.role in ('cashier', 'field_sales'): raise HTTPException(403, "You don't have permission for this.")
@@ -360,6 +431,12 @@ def accounts(all: bool = False, c: Ctx = Depends(company)):
             for r in rows:
                 r['system'] = _is_system(cur, c.cid, r)
                 r['used'] = _account_used(cur, r['id'])
+        if all and parties:   # each customer's and supplier's own account (read-only here; managed from the customer or supplier)
+            rows += all_(cur, """SELECT a.id, a.code, a.name, a.type, a.special, a.parent_id, a.active,
+                        (SELECT coalesce(sum(debit-credit),0) FROM gl_entry g WHERE g.account_id=a.id) balance,
+                        coalesce(cu.id, su.id) party_id, CASE WHEN cu.id IS NOT NULL THEN 'customer' ELSE 'supplier' END party
+                        FROM account a LEFT JOIN customer cu ON cu.account_id=a.id LEFT JOIN supplier su ON su.account_id=a.id
+                        WHERE a.company_id=%s AND a.special IN ('CUSTOMER','SUPPLIER') ORDER BY a.code""", c.cid)
     if not c.can('accounting'):
         for r in rows: r.pop('balance', None)
     return rows
@@ -1735,6 +1812,142 @@ def pack_file(pid: int, kind: str, c: Ctx = Depends(company)):
     safe = re.sub(r'[^A-Za-z0-9 ._-]', '', p['title'])[:80].strip() or 'audit-pack'
     media = 'application/pdf' if kind == 'pdf' else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
     return Response(data, media_type=media, headers={'Content-Disposition': f'attachment; filename="{safe}.{kind}"', 'Cache-Control': 'no-store'})
+
+
+# ---------------- beginning balances (like Peachtree's "Chart of Accounts Beginning Balances") ----------------
+BB_REF, BB_STOCK_REF = 'BEGINNING-BAL', 'BEGINNING-STOCK'
+DEBIT_TYPES = ('asset', 'cogs', 'expense')          # natural debit balances; the rest are natural credits
+DERIVED = ('CUSTOMER', 'SUPPLIER', 'AR_CONTROL', 'AP_CONTROL', 'STOCK', 'OB_SUSPENSE')
+
+
+def _bb_state(cur, cid):
+    """Opening amounts as they stand: every posted opening-balance document (imported ones included), per account and per item."""
+    ob = "SELECT id FROM document WHERE company_id=%s AND doc_type='OB' AND status='posted'"
+    per_acc = {r['account_id']: D(r['n']) for r in all_(cur, f"SELECT account_id, sum(debit-credit) n FROM gl_entry WHERE document_id IN ({ob}) GROUP BY 1", cid)}
+    mine = one(cur, "SELECT id, doc_date FROM document WHERE company_id=%s AND doc_type='OB' AND status='posted' AND reference=%s", cid, BB_REF)
+    mine_acc = {r['account_id']: D(r['n']) for r in all_(cur, "SELECT account_id, sum(debit-credit) n FROM gl_entry WHERE document_id=%s GROUP BY 1", mine['id'])} if mine else {}
+    stock_doc = one(cur, "SELECT id, doc_date FROM document WHERE company_id=%s AND doc_type='OB' AND status='posted' AND reference=%s", cid, BB_STOCK_REF)
+    other_moves = one(cur, f"""SELECT count(*) n FROM stock_move WHERE company_id=%s AND document_id NOT IN
+                              (SELECT id FROM document WHERE company_id=%s AND doc_type='OB' AND status='posted' AND reference=%s)""", cid, cid, BB_STOCK_REF)['n']
+    stock = {r['item_id']: r for r in all_(cur, f"SELECT item_id, sum(qty) qty, sum(value) value FROM stock_move WHERE document_id IN ({ob}) GROUP BY 1", cid)}
+    return per_acc, mine, mine_acc, stock_doc, stock, other_moves == 0
+
+
+@app.get('/api/opening-balances')
+def get_opening_balances(c: Ctx = Depends(company)):
+    c.need('accounting')
+    with tx() as cur:
+        per_acc, mine, _, stock_doc, stock, stock_editable = _bb_state(cur, c.cid)
+        co = one(cur, "SELECT first_period, fiscal_year_start, locked_until, currency_symbol FROM company WHERE id=%s", c.cid)
+        default = (co['first_period'] - datetime.timedelta(days=1)) if co['first_period'] else datetime.date.today().replace(month=1, day=1) - datetime.timedelta(days=1)
+        nat = lambda a, n: n if a['type'] in DEBIT_TYPES else -n
+        accounts = [{'id': a['id'], 'code': a['code'], 'name': a['name'], 'type': a['type'], 'special': a['special'], 'amount': r2(nat(a, per_acc.get(a['id'], D(0))))}
+                    for a in all_(cur, "SELECT id, code, name, type, special FROM account WHERE company_id=%s AND active AND coalesce(special,'') <> ALL(%s) ORDER BY code", c.cid, list(DERIVED))]
+        parties = lambda table, sign: [{'id': p['id'], 'code': p['code'], 'name': p['name'], 'amount': r2(sign * per_acc.get(p['account_id'], D(0)))}
+                                       for p in all_(cur, f"SELECT id, code, name, account_id FROM {table} WHERE company_id=%s AND active ORDER BY code", c.cid)]
+        items = [{'id': i['id'], 'code': i['code'], 'description': i['description'], 'unit': i['base_uom'],
+                  'qty': D(stock[i['id']]['qty']) if i['id'] in stock else D(0),
+                  'unit_cost': (D(stock[i['id']]['value']) / D(stock[i['id']]['qty'])).quantize(Decimal('0.000001')) if i['id'] in stock and D(stock[i['id']]['qty']) else D(0),
+                  'value': r2(D(stock[i['id']]['value'])) if i['id'] in stock else D(0)}
+                 for i in all_(cur, "SELECT id, code, description, base_uom FROM item WHERE company_id=%s AND active AND stock_control ORDER BY code", c.cid)]
+        suspense = r2(-sum((v for k, v in per_acc.items() if one(cur, "SELECT special FROM account WHERE id=%s", k)['special'] == 'OB_SUSPENSE'), D(0)))
+        first_ob = one(cur, "SELECT min(doc_date) d FROM document WHERE company_id=%s AND doc_type='OB' AND status='posted'", c.cid)['d']
+        customers, suppliers = parties('customer', 1), parties('supplier', -1)
+    return {'as_at': (mine or stock_doc or {}).get('doc_date') or first_ob or default, 'posted': bool(mine or stock_doc or first_ob), 'locked_until': co['locked_until'],
+            'accounts': accounts, 'customers': customers, 'suppliers': suppliers, 'items': items,
+            'stock_editable': stock_editable, 'suspense': suspense}
+
+
+class OBLine(BaseModel):
+    id: int
+    amount: float = 0
+
+
+class OBItem(BaseModel):
+    id: int
+    qty: float = 0
+    unit_cost: float = 0
+
+
+class OBIn(BaseModel):
+    as_at: datetime.date
+    accounts: list[OBLine] = []
+    customers: list[OBLine] = []
+    suppliers: list[OBLine] = []
+    items: Optional[list[OBItem]] = None      # None = leave opening stock as it is
+
+
+@app.put('/api/opening-balances')
+def save_opening_balances(b: OBIn, c: Ctx = Depends(company)):
+    """Save the opening amounts as one 'Beginning balances' document (re-posted on every save). Imported opening balances
+    stay; this records the difference needed to reach the amounts entered. Any imbalance goes to Opening Balance Suspense."""
+    c.need('accounting')
+    if b.as_at > datetime.date.today(): raise Rule('The beginning balances date can\'t be in the future.')
+    big = Decimal('1e12')
+    with tx() as cur:
+        per_acc, mine, mine_acc, stock_doc, stock, stock_editable = _bb_state(cur, c.cid)
+        legacy = {k: v - mine_acc.get(k, D(0)) for k, v in per_acc.items()}
+        lines = []                                                     # (account_id, signed debit amount)
+        def want(aid, natural_debit_amount, label):
+            if abs(natural_debit_amount) >= big: raise Rule(f'{label}: that amount is far too large.')
+            delta = r2(natural_debit_amount - legacy.get(aid, D(0)))
+            if delta: lines.append((aid, delta, label))
+        for l in b.accounts:
+            a = one(cur, "SELECT id, code, name, type, special, active FROM account WHERE id=%s AND company_id=%s", l.id, c.cid)
+            if not a: raise Rule('That account belongs to another company.')
+            if a['special'] in DERIVED: raise Rule(f'{a["code"]} {a["name"]} is worked out from customers, suppliers or stock; enter those instead.')
+            n = r2(D(str(l.amount)))
+            want(a['id'], n if a['type'] in DEBIT_TYPES else -n, f'{a["code"]} {a["name"]}')
+        for table, rows, sign in (('customer', b.customers, 1), ('supplier', b.suppliers, -1)):
+            for l in rows:
+                p = one(cur, f"SELECT account_id, code, name FROM {table} WHERE id=%s AND company_id=%s", l.id, c.cid)
+                if not p: raise Rule(f'That {table} belongs to another company.')
+                want(p['account_id'], sign * r2(D(str(l.amount))), f'{p["code"]} {p["name"]}')
+        # accounts left out of this save keep what this document gave them before? No: what is entered is the full picture.
+        sent = {l.id for l in b.accounts} | {one(cur, "SELECT account_id FROM customer WHERE id=%s", l.id)['account_id'] for l in b.customers} \
+               | {one(cur, "SELECT account_id FROM supplier WHERE id=%s", l.id)['account_id'] for l in b.suppliers}
+        for aid, n in mine_acc.items():                                 # accounts this document set before but not sent now: keep them
+            sp = one(cur, "SELECT special FROM account WHERE id=%s", aid)['special']
+            if aid not in sent and sp not in ('OB_SUSPENSE', 'STOCK') and n:
+                lines.append((aid, r2(n), 'Opening balance'))
+        if mine: engine.cancel(cur, mine['id'], c.user['id'], allow_locked=True)
+        doc = None
+        if lines:
+            doc = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,description,reference,created_by)
+                              VALUES (%s,'OB',%s,%s,'Beginning balances',%s,%s) RETURNING id, doc_no""",
+                      c.cid, engine.next_no(cur, c.cid, 'OB'), b.as_at, BB_REF, c.user['id'])
+            for i, (aid, n, label) in enumerate(lines, 1):
+                cur.execute("INSERT INTO document_line(document_id,seq,account_id,debit,credit,description) VALUES (%s,%s,%s,%s,%s,%s)",
+                            (doc['id'], i, aid, n if n > 0 else 0, -n if n < 0 else 0, label))
+            engine.post(cur, doc['id'], c.user['id'], allow_locked=True)
+        # opening stock: only until trading starts (afterwards changing it would break the average costs: use stock adjustments)
+        stock_no = None
+        if b.items is not None:
+            cur_stock = {i: (D(r['qty']), r2(D(r['value']))) for i, r in stock.items()}
+            new_stock = {l.id: (D(str(l.qty)), r2(D(str(l.qty)) * D(str(l.unit_cost)))) for l in b.items if l.qty or l.unit_cost}
+            changed = any(cur_stock.get(k, (D(0), D(0))) != v for k, v in new_stock.items() if v[0]) or any(k not in new_stock and v[0] for k, v in cur_stock.items())
+            if changed:
+                if not stock_editable: raise Rule('Opening stock can no longer change: items have been bought, sold or adjusted since. Use a stock adjustment instead.')
+                for l in b.items:
+                    if l.qty < 0 or l.unit_cost < 0: raise Rule('Opening quantities and costs can\'t be negative.')
+                    if l.qty and not one(cur, "SELECT 1 FROM item WHERE id=%s AND company_id=%s", l.id, c.cid): raise Rule('That item belongs to another company.')
+                if stock_doc: engine.cancel(cur, stock_doc['id'], c.user['id'], allow_locked=True)
+                keep = [l for l in b.items if l.qty > 0]
+                if keep:
+                    sd = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,description,reference,created_by)
+                                     VALUES (%s,'OB',%s,%s,'Beginning balances: stock',%s,%s) RETURNING id, doc_no""",
+                             c.cid, engine.next_no(cur, c.cid, 'OB'), b.as_at, BB_STOCK_REF, c.user['id'])
+                    for i, l in enumerate(keep, 1):
+                        cur.execute("""INSERT INTO document_line(document_id,seq,item_id,qty,uom_rate,unit_cost,description)
+                                       VALUES (%s,%s,%s,%s,1,%s,'Opening stock')""", (sd['id'], i, l.id, l.qty, l.unit_cost))
+                    engine.post(cur, sd['id'], c.user['id'], allow_locked=True)
+                    stock_no = sd['doc_no']
+        elif stock_doc and b.as_at != stock_doc['doc_date'] and stock_editable:
+            cur.execute("UPDATE document SET doc_date=%s WHERE id=%s", (b.as_at, stock_doc['id']))
+            cur.execute("UPDATE gl_entry SET entry_date=%s WHERE document_id=%s", (b.as_at, stock_doc['id']))
+            cur.execute("UPDATE stock_move SET move_date=%s WHERE document_id=%s", (b.as_at, stock_doc['id']))
+        engine.audit(cur, c.cid, c.user['id'], 'opening_balances', 0, 'save', {'as_at': b.as_at, 'document': doc and doc['doc_no'], 'stock_document': stock_no})
+    return {'ok': True, 'document': doc and doc['doc_no'], 'stock_document': stock_no}
 
 
 class ResetIn(BaseModel):

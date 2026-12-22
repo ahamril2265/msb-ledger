@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   IconLayoutDashboard, IconFileInvoice, IconShoppingCart, IconTruckDelivery, IconReceipt, IconCash, IconArrowBackUp,
   IconUsers, IconBuildingStore, IconPackage, IconPackageImport, IconAdjustments, IconBook, IconBuildingBank, IconChartBar,
-  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate,
+  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate, IconScale,
 } from '@tabler/icons-react'
 import { useApp } from '../app-context'
 import { api } from '../api'
@@ -17,7 +17,7 @@ interface Item { label: string; to: string; icon: any; perm: string; badge?: num
 export default function Layout({ children }: { children: ReactNode }) {
   const [opened, { toggle, close }] = useDisclosure()
   const [pwOpen, { open: openPw, close: closePw }] = useDisclosure()
-  const { me, companyId, setCompanyId, can, logout } = useApp()
+  const { me, companyId, setCompanyId, can, logout, tick } = useApp()
   const nav = useNavigate(); const loc = useLocation()
   const [pending, setPending] = useState(0)
   const isAdmin = me!.user.role === 'admin' || me!.user.role === 'bookkeeper'
@@ -25,7 +25,7 @@ export default function Layout({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!can('sales') || companyId === 'ALL') return
     api('/requests?status=submitted', { quiet: true }).then((r: any[]) => setPending(r.length)).catch(() => {})
-  }, [companyId, loc.pathname])
+  }, [companyId, loc.pathname, tick])
 
   const groups: { title: string; items: Item[] }[] = [
     { title: '', items: [{ label: 'Dashboard', to: '/', icon: IconLayoutDashboard, perm: 'accounting' }] },
@@ -52,7 +52,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       { label: 'Supplier payments', to: '/docs/PV', icon: IconCreditCard, perm: 'accounting' },
       { label: 'Journal entries', to: '/docs/JE', icon: IconNotebook, perm: 'accounting' },
       { label: 'Bank transfers', to: '/docs/TR', icon: IconTransfer, perm: 'accounting' },
-      { label: 'Chart of accounts', to: '/accounts', icon: IconBook, perm: 'accounting' },
+      { label: 'Chart of accounts', to: '/accounts', icon: IconBook, perm: 'accounting' }, { label: 'Beginning balances', to: '/opening-balances', icon: IconScale, perm: 'accounting' },
       { label: 'Bank reconciliation', to: '/bank', icon: IconBuildingBank, perm: 'accounting' },
     ] },
     { title: 'Reports', items: [{ label: 'Reports', to: '/reports', icon: IconChartBar, perm: 'reports_sales' },

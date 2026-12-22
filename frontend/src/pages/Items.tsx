@@ -4,23 +4,24 @@ import { ActionIcon, Alert, Badge, Button, Grid, Group, NumberInput, Paper, Swit
 import { useDebouncedValue } from '@mantine/hooks'
 import { IconPlus, IconSearch, IconTrash, IconBarcode } from '@tabler/icons-react'
 import { api, ok } from '../api'
+import { CategoryManager, CategorySelect } from '../components/Categories'
 import { useApp, DOC_NAMES, fmtDate, qty as fq } from '../app-context'
 
 export function Items() {
-  const nav = useNavigate(); const { money, me, companyId, can } = useApp()
-  const [q, setQ] = useState(''); const [dq] = useDebouncedValue(q, 250); const [low, setLow] = useState(false); const [rows, setRows] = useState<any[]>([])
-  useEffect(() => { if (companyId !== 'ALL') api(`/items?q=${encodeURIComponent(dq)}&low=${low}`).then(setRows) }, [dq, low, companyId])
+  const nav = useNavigate(); const { money, me, companyId, can, tick } = useApp()
+  const [q, setQ] = useState(''); const [dq] = useDebouncedValue(q, 250); const [low, setLow] = useState(false); const [rows, setRows] = useState<any[]>([]); const [cats, setCats] = useState(false)
+  useEffect(() => { if (companyId !== 'ALL') api(`/items?q=${encodeURIComponent(dq)}&low=${low}`).then(setRows) }, [dq, low, companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top first.</Alert>
   const cost = me!.sees_cost
   return (
     <>
       <Group justify="space-between" mb="md"><Title order={2}>Items & stock</Title>
-        <Group>{can('purchases') && <Button variant="light" onClick={() => nav('/new/GR')}>Receive goods</Button>}{can('stock') && <Button leftSection={<IconPlus size={16} />} onClick={() => nav('/items/new')}>New item</Button>}</Group></Group>
+        <Group>{can('stock') && <Button variant="default" onClick={() => setCats(true)}>Categories</Button>}{can('purchases') && <Button variant="light" onClick={() => nav('/new/GR')}>Receive goods</Button>}{can('stock') && <Button leftSection={<IconPlus size={16} />} onClick={() => nav('/items/new')}>New item</Button>}</Group></Group>
       <Paper withBorder radius="md" p="md">
         <Group mb="sm"><TextInput leftSection={<IconSearch size={16} />} placeholder="Search code, description or scan barcode" value={q} onChange={e => setQ(e.currentTarget.value)} w={380} />
           <Switch label="Only items to reorder" checked={low} onChange={e => setLow(e.currentTarget.checked)} /></Group>
         <Table highlightOnHover verticalSpacing="xs">
-          <Table.Thead><Table.Tr><Table.Th>Code</Table.Th><Table.Th>Description</Table.Th><Table.Th>Group</Table.Th><Table.Th className="num">In stock</Table.Th><Table.Th className="num">Reorder at</Table.Th>
+          <Table.Thead><Table.Tr><Table.Th>Code</Table.Th><Table.Th>Description</Table.Th><Table.Th>Category</Table.Th><Table.Th className="num">In stock</Table.Th><Table.Th className="num">Reorder at</Table.Th>
             <Table.Th className="num">Price ({'base unit'})</Table.Th>{cost && <Table.Th className="num">Avg cost</Table.Th>}{cost && <Table.Th className="num">Stock value</Table.Th>}</Table.Tr></Table.Thead>
           <Table.Tbody>{rows.map(r => {
             const isLow = Number(r.reorder_level) > 0 && Number(r.qty_on_hand) <= Number(r.reorder_level)
@@ -35,13 +36,14 @@ export function Items() {
           })}</Table.Tbody>
         </Table>
       </Paper>
+      <CategoryManager opened={cats} onClose={() => setCats(false)} onChanged={() => api(`/items?q=${encodeURIComponent(dq)}&low=${low}`).then(setRows)} />
     </>
   )
 }
 
 export function ItemView() {
-  const { id } = useParams(); const nav = useNavigate(); const { money, me, can } = useApp(); const [it, setIt] = useState<any>(null)
-  useEffect(() => { api(`/items/${id}`).then(setIt) }, [id])
+  const { id } = useParams(); const nav = useNavigate(); const { money, me, can, tick } = useApp(); const [it, setIt] = useState<any>(null)
+  useEffect(() => { api(`/items/${id}`).then(setIt) }, [id, tick])
   if (!it) return null
   const cost = me!.sees_cost
   return (
@@ -82,7 +84,7 @@ export function ItemForm() {
       <Paper withBorder radius="md" p="md" maw={760}>
         <Stack>
           <Group grow><TextInput label="Code" required value={f.code} onChange={e => setF({ ...f, code: e.currentTarget.value })} disabled={!!editId} />
-            <TextInput label="Group" value={f.item_group || ''} onChange={e => setF({ ...f, item_group: e.currentTarget.value })} /></Group>
+            <CategorySelect value={f.item_group || null} onChange={v => setF({ ...f, item_group: v || '' })} /></Group>
           <TextInput label="Description" required value={f.description} onChange={e => setF({ ...f, description: e.currentTarget.value })} />
           <Group grow><TextInput label="Base unit" required value={f.base_uom} onChange={e => setF({ ...f, base_uom: e.currentTarget.value.toUpperCase() })} />
             <NumberInput label="Selling price per base unit" min={0} decimalScale={4} value={f.sell_price} onChange={v => setF({ ...f, sell_price: Number(v) || 0 })} />

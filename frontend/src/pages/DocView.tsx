@@ -8,10 +8,10 @@ import { statusBadge } from './DocList'
 import PaymentModal from '../components/PaymentModal'
 
 export default function DocView() {
-  const { id } = useParams(); const nav = useNavigate(); const { money, company, me, can } = useApp()
+  const { id } = useParams(); const nav = useNavigate(); const { money, company, me, can, tick } = useApp()
   const [d, setD] = useState<any>(null); const [confirm, setConfirm] = useState(false); const [paying, setPaying] = useState(false)
   const load = () => api(`/documents/${id}`).then(setD)
-  useEffect(() => { load() }, [id])
+  useEffect(() => { load() }, [id, tick])
   if (!d) return null
   const act = async (path: string, msg: string) => { await api(`/documents/${id}/${path}`, { method: 'POST' }); ok(msg); load() }
   const convert = async (to: string) => { const r = await api(`/documents/${id}/convert/${to}`, { method: 'POST' }); ok(`${DOC_NAMES[to]} ${r.doc_no} created as a draft`); nav(`/doc/${r.id}/edit`) }

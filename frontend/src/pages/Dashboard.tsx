@@ -7,8 +7,8 @@ import { useApp, DOC_NAMES, fmtDate, qty } from '../app-context'
 import BarChart from '../components/BarChart'
 
 export default function Dashboard() {
-  const nav = useNavigate(); const { money, companyId, company, me } = useApp(); const [d, setD] = useState<any>(null)
-  useEffect(() => { api(`/reports/dashboard${companyId === 'ALL' ? '?company=ALL' : ''}`).then(setD) }, [companyId])
+  const nav = useNavigate(); const { money, companyId, company, me, tick } = useApp(); const [d, setD] = useState<any>(null)
+  useEffect(() => { api(`/reports/dashboard${companyId === 'ALL' ? '?company=ALL' : ''}`).then(setD) }, [companyId, tick])
   if (!d) return null
   const all = companyId === 'ALL'
   const month = new Date(d.month).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })

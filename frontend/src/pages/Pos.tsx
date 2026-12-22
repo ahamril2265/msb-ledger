@@ -22,7 +22,7 @@ const quickCash = (t: number) => [...new Set([5, 10, 50, 100].map(n => Math.ceil
 const HOLD_KEY = 'msb.pos.held'
 
 export default function Pos() {
-  const { me, money, companyId, setCompanyId, logout } = useApp()
+  const { me, money, companyId, setCompanyId, logout, tick } = useApp()
   const posCompany = me!.companies.find(c => c.id === me!.pos_company_id)
   useEffect(() => { if (posCompany && companyId !== String(posCompany.id)) setCompanyId(String(posCompany.id)) }, [posCompany?.id, companyId])
   const ready = !!posCompany && companyId === String(posCompany.id)
@@ -56,6 +56,7 @@ export default function Pos() {
   const loadShift = () => api('/pos/shift', { quiet: true }).then(r => { setShift(r.shift); setDefaultFloat(Number(r.default_float)) }).catch(() => setShift(null))
   const loadItems = () => api('/items?q=').then(setItems)
   useEffect(() => { if (!ready) return; loadItems(); loadShift(); api('/pos/paytypes').then(setPaytypes) }, [ready])
+  useEffect(() => { if (ready && tick) { loadItems(); loadShift() } }, [tick])     // stock and counter totals stay current
 
   const unitsOf = (it: any) => { const u = (it.uoms || []).filter((x: any) => Number(x.price) > 0); return u.length ? u : [{ uom: it.base_uom, rate: 1, price: it.sell_price }] }
   const current = lines.find(l => l.key === sel) || null

@@ -31,12 +31,12 @@ async function download(id: number, kind: 'pdf' | 'xlsx') {
 
 /** List of audit packs + new pack (owner). */
 export function AuditPacks() {
-  const { me, company, companyId } = useApp(); const nav = useNavigate()
+  const { me, company, companyId, tick } = useApp(); const nav = useNavigate()
   const owner = me!.user.role === 'admin'
   const [rows, setRows] = useState<any[] | null>(null); const [open, setOpen] = useState(false)
   const yearStart = () => { const t = new Date(); const m = (company?.fiscal_year_start || 1) - 1; const y = t.getMonth() >= m ? t.getFullYear() : t.getFullYear() - 1; return new Date(y, m, 1) }
   const [f, setF] = useState({ from: yearStart(), to: new Date(), title: '', compare: true }); const [busy, setBusy] = useState(false)
-  useEffect(() => { if (companyId !== 'ALL') api('/audit-packs').then(setRows) }, [companyId])
+  useEffect(() => { if (companyId !== 'ALL') api('/audit-packs').then(setRows) }, [companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top first: an audit pack is for one company.</Alert>
   const create = async () => {
     setBusy(true)

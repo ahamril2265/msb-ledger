@@ -53,11 +53,12 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 
 ## 2. Opening balance and master data (2 min)
 
-- **Journal entries → New:** Bank (1010) debit **50,000**, Share Capital (3000) credit **50,000**, then *Save & post*. The account pickers search by code.
+- **Accounting → Beginning balances:** Bank (1010) **50,000** in the debit column, Share Capital (3000) **50,000** in the credit column. The header shows *Balanced ✓*; *Save*. (Type 49,000 for capital first to show the 1,000 difference going to Opening Balance Equity, then correct it.)
 - **Suppliers → New:** `S001` *Test Plastics Supplier*. Payment terms fill in as 30 days from setup.
-- **Customers → New:** `C001` *Kedai Ujian Satu*. Credit limit 5,000 and 30 days fill in from setup. Each customer gets its own ledger account, as in SQL Account.
+- **Customers → New:** `C001` *Kedai Ujian Satu*. Credit limit 5,000 and 30 days fill in from setup. Each customer gets its own ledger account, as in SQL Account: show it in *Chart of accounts → Trade Debtors → Show 1 customer accounts*.
 - **Items & stock → New item:**
-  - code `T1013`, *Test Bag 10x13*, base unit `PKT`, price **0.50**, barcode `299990000011`, reorder at 500;
+  - *Categories* (button on the items list): add **CARRY BAG**;
+  - code `T1013`, *Test Bag 10x13*, category **CARRY BAG** from the dropdown, base unit `PKT`, price **0.50**, barcode `299990000011`, reorder at 500;
   - *Add pack size*: `BAG` = **100** PKT at **45.00**.
 
 ## 3. Buying stock (1.5 min)
@@ -117,6 +118,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 
 - **Users & logins:** *New login* creates a cashier with a role and password, and shows which page they sign in at. Switching a login off signs that person out at their next click.
 - **Chart of accounts:** *New account* (for example 1030 Bank - Baiduri, marked as a bank account, so it appears in the payment screens). Open an account to rename, recode, switch off (at a zero balance) or delete it (if never used). The main bank account explains that the posting rules use it, so it can only be renamed.
+- **Live updates:** open the dashboard on a second device (or a second browser), ring up a till sale on the first; within 20 seconds the dashboard and lists update without a refresh.
 - **Settings:** company details and defaults are editable; *Period lock* closes a month.
 - **Backup & reset:** one file with everything; restore it, or reset to the start screen.
 - **Delete this company:** you type the company's name to confirm.

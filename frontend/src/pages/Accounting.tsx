@@ -16,14 +16,20 @@ const TYPE_OPTIONS = Object.entries(TYPE_NAMES).map(([value, label]) => ({ value
 const blankAccount = { id: 0, code: '', name: '', type: 'expense', bank_or_cash: '', active: true }
 
 export function Accounts() {
-  const nav = useNavigate(); const { money, companyId, can } = useApp()
+  const nav = useNavigate(); const { money, companyId, can, tick } = useApp()
   const [rows, setRows] = useState<any[]>([]); const [q, setQ] = useState(''); const [showOff, setShowOff] = useState(false)
   const [edit, setEdit] = useState<any>(null); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
   const manage = can('accounting')
-  const load = () => api(manage ? '/accounts?all=1' : '/accounts').then(setRows)
-  useEffect(() => { if (companyId !== 'ALL') load() }, [companyId])
+  const load = () => api(manage ? '/accounts?all=1&parties=1' : '/accounts').then(setRows)
+  const [openSubs, setOpenSubs] = useState<Record<string, boolean>>({})
+  useEffect(() => { if (companyId !== 'ALL') load() }, [companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top first.</Alert>
-  const shown = rows.filter(r => (showOff || r.active !== false) && (!q || (r.code + r.name).toLowerCase().includes(q.toLowerCase())))
+  // customer and supplier accounts sit under their control account; the control account shows their total
+  const subs = (special: string) => rows.filter(r => r.special === special)
+  const subOf: Record<string, string> = { AR_CONTROL: 'CUSTOMER', AP_CONTROL: 'SUPPLIER' }
+  const shown = rows.filter(r => !['CUSTOMER', 'SUPPLIER'].includes(r.special) && (showOff || r.active !== false) && (!q || (r.code + r.name).toLowerCase().includes(q.toLowerCase())
+    || (subOf[r.special] && subs(subOf[r.special]).some(x => (x.code + x.name).toLowerCase().includes(q.toLowerCase())))))
+  const bal = (r: any) => Number(r.balance || 0) + (subOf[r.special] ? subs(subOf[r.special]).reduce((t, x) => t + Number(x.balance || 0), 0) : 0)
   const open = (r?: any) => {
     setErr('')
     setEdit(r ? { ...r, bank_or_cash: r.special === 'BANK' ? 'bank' : r.special === 'CASH' ? 'cash' : '' } : { ...blankAccount })
@@ -59,17 +65,25 @@ export function Accounts() {
         const sign = ['asset', 'cogs', 'expense'].includes(t) ? 1 : -1
         return (
           <Paper key={t} withBorder radius="md" p="md" mb="md">
-            <Group justify="space-between" mb="xs"><Text fw={700}>{TYPE_NAMES[t]}</Text>{manage && <Text fw={700}>{money(sign * list.reduce((s, r) => s + Number(r.balance || 0), 0))}</Text>}</Group>
+            <Group justify="space-between" mb="xs"><Text fw={700}>{TYPE_NAMES[t]}</Text>{manage && <Text fw={700}>{money(sign * list.reduce((s, r) => s + bal(r), 0))}</Text>}</Group>
             <Table highlightOnHover verticalSpacing={4} fz="sm"><Table.Tbody>
-              {list.map(r => <Table.Tr key={r.id} className="clickable" style={{ opacity: r.active === false ? 0.5 : 1 }} onClick={() => manage ? open(r) : nav('/accounts/' + r.id)}>
+              {list.flatMap(r => [<Table.Tr key={r.id} className="clickable" style={{ opacity: r.active === false ? 0.5 : 1 }} onClick={() => manage ? open(r) : nav('/accounts/' + r.id)}>
                 <Table.Td w={140} fw={600}>{r.code}</Table.Td>
                 <Table.Td>{r.name}
                   {r.system && <Badge size="xs" variant="light" ml={6}>{r.special.replace('_', ' ').toLowerCase()}</Badge>}
                   {!r.system && isBankSpecial(r) && <Badge size="xs" variant="light" color="teal" ml={6}>{r.special.toLowerCase()}</Badge>}
                   {r.active === false && <Badge size="xs" variant="light" color="gray" ml={6}>switched off</Badge>}</Table.Td>
-                {manage && <Table.Td className="num">{money(sign * Number(r.balance))}</Table.Td>}
+                {manage && <Table.Td className="num">{money(sign * bal(r))}</Table.Td>}
                 {manage && <Table.Td w={40}><ActionIcon variant="subtle" aria-label={`Open ledger for ${r.code}`} onClick={e => { e.stopPropagation(); nav('/accounts/' + r.id) }}><IconChevronRight size={16} /></ActionIcon></Table.Td>}
-              </Table.Tr>)}
+              </Table.Tr>,
+              ...(manage && subOf[r.special] ? [<Table.Tr key={r.id + '-subs'}><Table.Td /><Table.Td colSpan={3}>
+                <Text size="xs" c="blue" style={{ cursor: 'pointer' }} onClick={() => setOpenSubs({ ...openSubs, [r.special]: !openSubs[r.special] })}>
+                  {openSubs[r.special] || q ? 'Hide' : 'Show'} {subs(subOf[r.special]).length} {r.special === 'AR_CONTROL' ? 'customer' : 'supplier'} accounts ({r.special === 'AR_CONTROL' ? 'each customer\'s invoices and receipts post to its own account' : 'each supplier\'s purchases and payments post to its own account'})</Text></Table.Td></Table.Tr>,
+                ...((openSubs[r.special] || q) ? subs(subOf[r.special]).filter(x => !q || (x.code + x.name).toLowerCase().includes(q.toLowerCase())).map(x =>
+                  <Table.Tr key={x.id} className="clickable" onClick={() => nav('/accounts/' + x.id)}>
+                    <Table.Td pl={28} c="dimmed">{x.code}</Table.Td><Table.Td pl={28}>{x.name} <Badge size="xs" variant="light" color="gray" ml={6}>{x.party}</Badge></Table.Td>
+                    <Table.Td className="num" c="dimmed">{money(sign * Number(x.balance))}</Table.Td>
+                    <Table.Td><ActionIcon variant="subtle" aria-label={`Open ${x.party}`} onClick={e => { e.stopPropagation(); nav(x.party === 'customer' ? `/customers/${x.party_id}` : '/suppliers') }}><IconChevronRight size={16} /></ActionIcon></Table.Td></Table.Tr>) : [])] : [])])}
             </Table.Tbody></Table>
           </Paper>)
       })}
@@ -104,8 +118,8 @@ export function Accounts() {
 }
 
 export function Ledger() {
-  const { id } = useParams(); const nav = useNavigate(); const { money } = useApp(); const [rows, setRows] = useState<any[]>([]); const [acc, setAcc] = useState<any>(null)
-  useEffect(() => { api(`/accounts/${id}/ledger`).then(setRows); api('/accounts?all=1').then((a: any[]) => setAcc(a.find(x => String(x.id) === id))) }, [id])
+  const { id } = useParams(); const nav = useNavigate(); const { money, tick } = useApp(); const [rows, setRows] = useState<any[]>([]); const [acc, setAcc] = useState<any>(null)
+  useEffect(() => { api(`/accounts/${id}/ledger`).then(setRows); api('/accounts?all=1').then((a: any[]) => setAcc(a.find(x => String(x.id) === id))) }, [id, tick])
   return (
     <>
       <Title order={2} mb="md">{acc ? `${acc.code} · ${acc.name}` : 'Ledger'}</Title>

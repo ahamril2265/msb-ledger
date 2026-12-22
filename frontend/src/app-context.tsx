@@ -9,6 +9,7 @@ interface Ctx {
   can: (perm: string) => boolean
   reload: () => Promise<void>
   logout: () => void
+  tick: number                     // changes every 20 s while the tab is visible (and on returning): views reload on it
   money: (v: any, opts?: { sign?: boolean; symbol?: boolean }) => string
 }
 
@@ -27,6 +28,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [companyId])
   useEffect(() => { reload() }, [])
+  // keep every open screen up to date without a manual refresh (polling: works the same on Vercel's serverless functions)
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    const bump = () => { if (document.visibilityState === 'visible') setTick(t => t + 1) }
+    const timer = setInterval(bump, 20000)
+    window.addEventListener('focus', bump); document.addEventListener('visibilitychange', bump)
+    return () => { clearInterval(timer); window.removeEventListener('focus', bump); document.removeEventListener('visibilitychange', bump) }
+  }, [])
+  useEffect(() => { if (tick) reload() }, [tick])     // permissions, companies, a switched-off login
   const setCompanyId = (id: string) => { session.setCompany(id); setCid(id) }
   const company = me?.companies.find(c => String(c.id) === companyId) || null
   const can = (perm: string) => !!me && (me.permissions.includes('*') || me.permissions.includes(perm))
@@ -37,7 +47,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return `${n < 0 ? '−' : o.sign && n > 0 ? '+' : ''}${o.symbol === false ? '' : symbol + ' '}${s}`
   }
   const logout = () => { session.setToken(null); setMe(null); window.location.href = `/${PORTAL ?? 'admin'}/login` }
-  return <AppCtx.Provider value={{ me, company, companyId, setCompanyId, can, reload, logout, money }}>{children}</AppCtx.Provider>
+  return <AppCtx.Provider value={{ me, company, companyId, setCompanyId, can, reload, logout, money, tick }}>{children}</AppCtx.Provider>
 }
 
 export const DOC_NAMES: Record<string, string> = {

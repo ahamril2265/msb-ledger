@@ -17,13 +17,13 @@ export const statusBadge = (d: any) => {
 }
 
 export default function DocList() {
-  const { type = 'IV' } = useParams(); const nav = useNavigate(); const { money, companyId } = useApp()
+  const { type = 'IV' } = useParams(); const nav = useNavigate(); const { money, companyId, tick } = useApp()
   const [q, setQ] = useState(''); const [dq] = useDebouncedValue(q, 250); const [status, setStatus] = useState('')
   const [rows, setRows] = useState<any[]>([])
   useEffect(() => {
     if (companyId === 'ALL') return
     api(`/documents?type=${type}&q=${encodeURIComponent(dq)}&status=${status}`).then(setRows).catch(() => setRows([]))
-  }, [type, dq, status, companyId])
+  }, [type, dq, status, companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top to work with documents. The combined view is for the dashboard and reports.</Alert>
   const invDocs = ['IV', 'DN', 'PI'].includes(type), payDocs = ['OR', 'PV', 'CN'].includes(type)
   const party = ['PO', 'GR', 'PI', 'PV'].includes(type) ? 'Supplier' : ['JE', 'TR', 'AJ'].includes(type) ? 'Description' : 'Customer'

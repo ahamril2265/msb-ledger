@@ -32,10 +32,10 @@ function NewParty({ kind, opened, onClose, onSaved }: { kind: 'customers' | 'sup
 }
 
 function PartyList({ kind }: { kind: 'customers' | 'suppliers' }) {
-  const nav = useNavigate(); const { money, companyId, can } = useApp()
+  const nav = useNavigate(); const { money, companyId, can, tick } = useApp()
   const [q, setQ] = useState(''); const [dq] = useDebouncedValue(q, 250); const [rows, setRows] = useState<any[]>([]); const [adding, setAdding] = useState(false)
   const load = () => api(`/${kind}?q=${encodeURIComponent(dq)}`).then(setRows)
-  useEffect(() => { if (companyId !== 'ALL') load() }, [dq, companyId])
+  useEffect(() => { if (companyId !== 'ALL') load() }, [dq, companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top first.</Alert>
   const sign = kind === 'customers' ? 1 : -1
   return (
@@ -63,12 +63,12 @@ export const Customers = () => <PartyList kind="customers" />
 export const Suppliers = () => <PartyList kind="suppliers" />
 
 export function CustomerView() {
-  const { id } = useParams(); const nav = useNavigate(); const { money } = useApp()
+  const { id } = useParams(); const nav = useNavigate(); const { money, tick } = useApp()
   const [c, setC] = useState<any>(null); const [docs, setDocs] = useState<any[]>([])
   useEffect(() => {
     api(`/customers/${id}`).then(setC)
     api(`/documents?type=QT,SO,DO,IV,CS,CN,DN,OR&party_id=${id}`).then(setDocs)
-  }, [id])
+  }, [id, tick])
   if (!c) return null
   const opened = c.open_documents.reduce((s: number, d: any) => s + Number(d.outstanding), 0)
   return (

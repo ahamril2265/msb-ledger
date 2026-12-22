@@ -10,9 +10,9 @@ export const reqBadge = (s: string) => s === 'submitted' ? <Badge color="orange"
   : s === 'approved' ? <Badge color="teal" variant="light">Approved</Badge> : <Badge color="red" variant="light">Rejected</Badge>
 
 export function Approvals() {
-  const nav = useNavigate(); const { money, companyId } = useApp()
+  const nav = useNavigate(); const { money, companyId, tick } = useApp()
   const [status, setStatus] = useState('submitted'); const [rows, setRows] = useState<any[]>([])
-  useEffect(() => { if (companyId !== 'ALL') api(`/requests?status=${status}`).then(setRows) }, [status, companyId])
+  useEffect(() => { if (companyId !== 'ALL') api(`/requests?status=${status}`).then(setRows) }, [status, companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top first.</Alert>
   return (
     <>

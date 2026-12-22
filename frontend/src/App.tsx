@@ -21,6 +21,7 @@ import Users from './pages/Users'
 import StartScreen from './pages/StartScreen'
 import OpenCompany from './pages/OpenCompany'
 import { AuditPacks, AuditPackView } from './pages/AuditPacks'
+import OpeningBalances from './pages/OpeningBalances'
 
 const ALLOWED: Record<string, string[]> = {
   admin: ['admin', 'bookkeeper', 'sales', 'store'],
@@ -85,6 +86,7 @@ export default function App() {
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/accounts/:id" element={<Ledger />} />
         <Route path="/bank" element={<BankRec />} />
+        <Route path="/opening-balances" element={<OpeningBalances />} />
         <Route path="/settings" element={<Settings />} />
         <Route path="/open" element={<OpenCompany />} />
         <Route path="/audit" element={['admin', 'bookkeeper'].includes(me.user.role) ? <AuditPacks /> : <Navigate to={home} replace />} />
