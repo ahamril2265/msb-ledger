@@ -904,7 +904,14 @@ def t_backup():
     check('posting works after restore (ids continue)', r.status_code == 200, r.text)
 
 
-ORDER = [t_auth, t_roles, t_masters, t_chain, t_sales, t_receipts, t_purchase, t_journal, t_drafts, t_lock, t_requests, t_separation, t_validation, t_reports, t_bank, t_backlog, t_copy, t_pos, t_reimport, t_setup, t_backup]
+@area('22. Absurd quantities refused')
+def t_limits():
+    r = new_doc('owner', {'doc_type': 'IV', 'customer_id': F['cust']['id'], 'post': True, 'lines': [line(F['item'], 29999000001110, 0.5)]})
+    check('invoice with a 14-digit quantity refused', r.status_code == 400 and 'too large' in r.json()['detail'], r.text)
+
+
+
+ORDER = [t_auth, t_roles, t_masters, t_chain, t_sales, t_receipts, t_purchase, t_journal, t_drafts, t_lock, t_requests, t_separation, t_validation, t_reports, t_bank, t_backlog, t_copy, t_pos, t_reimport, t_setup, t_backup, t_limits]
 
 if __name__ == '__main__':
     setup()

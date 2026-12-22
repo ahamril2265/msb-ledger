@@ -70,17 +70,26 @@ export default function Pos() {
   const remove = () => { if (!current) return; setLines(ls => ls.filter(l => l.key !== current.key)); setSel(null) }
   const needSup = (what: string) => { if (!sup) { ok(`${what} needs a supervisor (counter sales or owner).`); return true } return false }
 
-  const scan = async () => {
+  // Each scan is taken out of the box the moment Enter is pressed and looked up in order, so a second scan that
+  // arrives while the first is still being looked up can never be glued onto the end of the first code.
+  const scanQueue = useRef(Promise.resolve())
+  const scan = () => {
     const code = q.trim(); if (!code) { if (lines.length) setPaying(true); return }
+    setQ('')
+    scanQueue.current = scanQueue.current.then(() => lookup(code)).catch(() => {})
+  }
+  const lookup = async (code: string) => {
     const m = code.match(/^(\d+(?:\.\d+)?)\*(.+)$/)   // "5*SB1013" = quantity 5 of SB1013
     const n = m ? Number(m[1]) : 1, key = m ? m[2] : code
+    if (!(n > 0) || n > 9999) { ok(`Quantity ${m?.[1]} is not allowed. Use 1 to 9999.`); focusScan(); return }
     try {
       const r = await api(`/items/barcode/${encodeURIComponent(key)}`, { quiet: true })
       const it = items.find(i => i.id === r.id) || await api(`/items/${r.id}`)
-      add(it, r.uom, n); setQ('')
+      add(it, r.uom, n)
     } catch {
       const hits = items.filter(i => i.code.toLowerCase().includes(key.toLowerCase()) || i.description.toLowerCase().includes(key.toLowerCase()))
-      if (hits.length === 1) { add(hits[0], undefined, n); setQ('') } else { setTouch(true) }
+      if (hits.length === 1) add(hits[0], undefined, n)
+      else { setQ(prev => prev || code); setTouch(true) }      // not found: put it back so it can be searched
     }
     focusScan()
   }
@@ -236,7 +245,7 @@ export default function Pos() {
           <div className="pos-fnbar">
             {fn('+', () => upd(l => ({ qty: l.qty + 1 })))}
             {fn('−', () => upd(l => ({ qty: Math.max(1, l.qty - 1) })))}
-            {fn('QTY', () => current && setAsk({ title: 'Quantity', value: current.qty, apply: v => upd({ qty: Math.max(0.0001, v) }) }))}
+            {fn('QTY', () => current && setAsk({ title: 'Quantity', value: current.qty, apply: v => v > 9999 ? ok('Quantity can be at most 9999.') : upd({ qty: Math.max(0.0001, v) }) }))}
             {fn('x2', () => upd({ qty: 2 }))}
             {fn('x3', () => upd({ qty: 3 }))}
             {fn('UOM', () => upd(l => { const us = unitsOf(l.item); const i = us.findIndex((u: any) => u.uom === l.uom); const u = us[(i + 1) % us.length]; return { uom: u.uom, rate: Number(u.rate), price: Number(u.price), listPrice: Number(u.price), discount: 0 } }))}

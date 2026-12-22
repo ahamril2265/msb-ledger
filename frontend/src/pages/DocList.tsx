@@ -9,7 +9,9 @@ import { useApp, DOC_NAMES, fmtDate } from '../app-context'
 export const statusBadge = (d: any) => {
   if (d.status === 'cancelled') return <Badge color="gray" variant="light">Cancelled</Badge>
   if (d.status === 'draft') return <Badge color="yellow" variant="light">Draft</Badge>
-  if (['IV', 'DN', 'PI'].includes(d.doc_type)) return Number(d.outstanding) <= 0 ? <Badge color="teal" variant="light">Paid</Badge> : <Badge color="orange" variant="light">Unpaid</Badge>
+  if (['IV', 'DN', 'PI'].includes(d.doc_type)) return Number(d.outstanding) <= 0 ? <Badge color="teal" variant="light">Paid</Badge>
+    : d.total != null && Number(d.outstanding) < Number(d.total) ? <Badge color="yellow" variant="light">Part-paid</Badge>
+    : <Badge color="orange" variant="light">Unpaid</Badge>
   if (['QT', 'SO', 'DO', 'PO', 'GR'].includes(d.doc_type)) return d.closed ? <Badge color="teal" variant="light">Done</Badge> : <Badge color="blue" variant="light">Open</Badge>
   return <Badge color="teal" variant="light">Posted</Badge>
 }

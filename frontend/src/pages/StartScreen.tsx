@@ -42,8 +42,8 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
       await api('/setup/restore', { body: d, quiet: true }); loaded('restored=1')
     } catch (e: any) { setErr(e.message) } finally { setBusy('') }
   }
-  if (mode === 'create') return <Box p="lg"><Button variant="subtle" mb="xs" onClick={() => setMode('menu')}>← Back to start</Button>
-    {setUp ? <CompanySetup ownerSignIn /> : <CompanySetup firstRun onSignedIn={onSignedIn} />}</Box>
+  if (mode === 'create') return <Box p="lg">
+    {setUp ? <CompanySetup ownerSignIn onBack={() => setMode('menu')} /> : <CompanySetup firstRun onSignedIn={onSignedIn} onBack={() => setMode('menu')} />}</Box>
 
   const Item = ({ icon: Icon, title, about, onClick, loading, disabled }: { icon: any; title: string; about: string; onClick?: () => void; loading?: boolean; disabled?: boolean }) => (
     <UnstyledButton onClick={onClick} disabled={!!busy || disabled} className={disabled ? undefined : 'clickable'} aria-disabled={disabled}

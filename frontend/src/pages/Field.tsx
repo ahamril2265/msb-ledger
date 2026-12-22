@@ -18,7 +18,7 @@ function Shell({ title, back, children }: { title: string; back?: string; childr
           <Group gap={6} wrap="nowrap">{back && <ActionIcon variant="transparent" c="white" onClick={() => nav(back)} aria-label="Back"><IconArrowLeft /></ActionIcon>}
             <div><Text fw={700}>{title}</Text><Text size="xs" opacity={0.85}>{me!.user.full_name}</Text></div></Group>
           <Group gap={4} wrap="nowrap">
-            <ThemeToggle variant="transparent" />
+            <ThemeToggle variant="transparent" color="white" />
             <Select size="xs" w={130} searchable selectFirstOptionOnChange value={companyId} allowDeselect={false} onChange={v => setCompanyId(v!)} data={me!.companies.map(c => ({ value: String(c.id), label: c.code[0] + c.code.slice(1).toLowerCase() }))} aria-label="Company" />
             <ActionIcon variant="transparent" c="white" onClick={logout} aria-label="Sign out"><IconLogout size={20} /></ActionIcon>
           </Group>

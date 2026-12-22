@@ -1,14 +1,19 @@
 import { useState } from 'react'
 import { Group, Text } from '@mantine/core'
+import { useApp } from '../app-context'
 
-/** Monthly bars, stacked by company. One series per company, colour fixed per company (never by rank). */
-export const COMPANY_COLOR: Record<string, string> = { ROCKWIN: 'var(--series-1)', MUSTAWA: 'var(--series-2)' }
-const NAMES: Record<string, string> = { ROCKWIN: 'Rockwin', MUSTAWA: 'Mustawa' }
+/** Monthly bars, stacked by company. One series per company; each company keeps its colour (its place in the company
+ *  list, i.e. the order they were set up), never its rank in the data. Eight validated slots, then they repeat. */
 
 export default function BarChart({ rows, money }: { rows: { month: string; company: string; sales: number; cogs: number }[]; money: (v: any) => string }) {
   const [tip, setTip] = useState<{ x: number; y: number; m: string } | null>(null)
+  const { me } = useApp()
+  const order = me?.companies.map(c => c.code) ?? []
+  const NAMES: Record<string, string> = Object.fromEntries((me?.companies ?? []).map(c => [c.code, c.name]))
+  const COMPANY_COLOR: Record<string, string> = Object.fromEntries(order.map((c, i) => [c, `var(--series-${(i % 8) + 1})`]))
   const months = [...new Set(rows.map(r => r.month))].sort()
-  const companies = ['ROCKWIN', 'MUSTAWA'].filter(c => rows.some(r => r.company === c))
+  const companies = [...order.filter(c => rows.some(r => r.company === c)), ...[...new Set(rows.map(r => r.company))].filter(c => !order.includes(c))]
+  for (const c of companies) if (!COMPANY_COLOR[c]) COMPANY_COLOR[c] = `var(--series-${(Object.keys(COMPANY_COLOR).length % 8) + 1})`
   const totals = months.map(m => rows.filter(r => r.month === m).reduce((s, r) => s + Number(r.sales), 0))
   const max = Math.max(1, ...totals)
   const step = niceStep(max); const top = Math.ceil(max / step) * step

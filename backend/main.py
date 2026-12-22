@@ -352,6 +352,7 @@ def _validate(cur, cid, b):
         elif t not in ('JE',) and (l.item_id or l.description or l.account_id) and D(l.qty) <= 0:
             raise Rule(f'Line {i}: quantity must be greater than zero. Use a credit note for returns.')
         if D(l.discount) > D(l.qty) * D(l.unit_price) and t != 'AJ': raise Rule(f'Line {i}: discount is more than the line amount.')
+        if abs(D(l.qty)) > 1000000 or D(l.unit_price) > 100000000: raise Rule(f'Line {i}: quantity or price is far too large; check what was typed or scanned.')
     if b.source_doc_id and not owned('document', b.source_doc_id): raise Rule('Source document belongs to another company.')
 
 
@@ -889,6 +890,7 @@ def pos_sale(b: PosSale, c: Ctx = Depends(pos_ctx)):
         priced, total = [], Decimal(0)
         for l in b.lines:
             if l.qty <= 0: raise Rule('Quantities must be greater than zero.')
+            if l.qty > 100000: raise Rule('A quantity is far too large; check what was scanned.')
             it, uom, rate, price = _pos_price(cur, c.cid, l.item_id, l.uom)
             if l.unit_price is not None and D(l.unit_price) != price:
                 if not sup: raise Rule('Changing a price needs a supervisor.')

@@ -56,7 +56,7 @@ function Page({ icon: Icon, title, intro, children }: { icon: any; title: string
 
 /** firstRun: a brand-new system with no logins yet. The wizard runs before sign-in and creates the owner's login at the end.
  *  ownerSignIn: started from the start screen while signed out; the last step asks an existing owner to sign in to create it. */
-export default function CompanySetup({ firstRun = false, ownerSignIn = false, onSignedIn }: { firstRun?: boolean; ownerSignIn?: boolean; onSignedIn?: () => void }) {
+export default function CompanySetup({ firstRun = false, ownerSignIn = false, onSignedIn, onBack }: { firstRun?: boolean; ownerSignIn?: boolean; onSignedIn?: () => void; onBack?: () => void }) {
   const nav = useNavigate(); const { me, reload, setCompanyId } = useApp()
   const [opt, setOpt] = useState<Options | null>(null)
   const [f, setF] = useState<Form>(ownerSignIn ? { ...blank, owner_username: '' } : blank); const [step, setStep] = useState(0); const [busy, setBusy] = useState(false)
@@ -279,6 +279,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
 
   return (
     <Stack maw={1000} mx="auto">
+      {onBack && <Button variant="subtle" onClick={onBack} style={{ alignSelf: 'flex-start' }}>← Back to start</Button>}
       <Group justify="space-between"><Title order={2}>New Company Setup</Title><Group gap="xs">{(firstRun || ownerSignIn) && <ThemeToggle />}{!first && !firstRun && !ownerSignIn && <Button variant="subtle" onClick={() => nav(-1)}>Cancel</Button>}</Group></Group>
       <Stepper active={step} onStepClick={i => i < step && setStep(i)} size="xs" allowNextStepsSelect={false} wrap>
         {steps.map(s => <Stepper.Step key={s.label} label={s.label} />)}
