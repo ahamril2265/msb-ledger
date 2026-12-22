@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   IconLayoutDashboard, IconFileInvoice, IconShoppingCart, IconTruckDelivery, IconReceipt, IconCash, IconArrowBackUp,
   IconUsers, IconBuildingStore, IconPackage, IconPackageImport, IconAdjustments, IconBook, IconBuildingBank, IconChartBar,
-  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup,
+  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate,
 } from '@tabler/icons-react'
 import { useApp } from '../app-context'
 import { api } from '../api'
@@ -55,7 +55,8 @@ export default function Layout({ children }: { children: ReactNode }) {
       { label: 'Chart of accounts', to: '/accounts', icon: IconBook, perm: 'accounting' },
       { label: 'Bank reconciliation', to: '/bank', icon: IconBuildingBank, perm: 'accounting' },
     ] },
-    { title: 'Reports', items: [{ label: 'Reports', to: '/reports', icon: IconChartBar, perm: 'reports_sales' }] },
+    { title: 'Reports', items: [{ label: 'Reports', to: '/reports', icon: IconChartBar, perm: 'reports_sales' },
+      ...(['admin', 'bookkeeper'].includes(me!.user.role) ? [{ label: 'Audit pack', to: '/audit', icon: IconFileCertificate, perm: 'accounting' }] : [])] },
     { title: '', items: [{ label: 'Settings & backup', to: '/settings', icon: IconSettings, perm: 'accounting' },
       ...(me!.user.role === 'admin' ? [{ label: 'Users & logins', to: '/users', icon: IconUsersGroup, perm: 'accounting' }] : [])] },
   ]

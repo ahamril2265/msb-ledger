@@ -121,7 +121,24 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 - **Delete this company:** you type the company's name to confirm.
 - **A second company:** company picker → *+ Set up a new company…* → copy the first company's chart. The picker then offers *All companies (combined)*: reports for both, with sales between the companies removed.
 
-## 9. Security (1 min, optional)
+## 9. Audit pack (1.5 min)
+
+1. Sidebar → **Audit pack** → *New audit pack*. The period defaults to the financial year to date. The pack holds:
+   - the profit and loss and balance sheet (with last year alongside);
+   - the trial balance, debtors and creditors ageing and stock valuation, all as at the period end;
+   - the general ledger, the period's journals and the audit trail.
+2. **Only the owner edits.**
+   - Click the rent figure, change it to 10,500 and give a reason. The cell turns yellow and is marked *, and total expenses and net profit follow.
+   - A red warning appears because the P&L profit no longer matches the balance sheet. Edits are never hidden.
+   - Reword a line with the pencil, and add a note under a report and on the cover.
+3. **Schedule of edits** tab: the ledger figure, the reported figure, the difference, the reason, who and when.
+4. **PDF** and **Excel**:
+   - the PDF has a cover, contents, a DRAFT watermark, the edited lines marked, the schedule of edits and a sign-off page;
+   - in Excel, the edited cells are yellow, with the ledger figure in a comment.
+5. **Finalise** (tick *lock the books up to the period end*). The pack is frozen and downloads the same forever, even if the books change. *Revise (copy)* starts a new draft.
+6. Signed in as `books`, the bookkeeper can open and download packs but sees no edit controls.
+
+## 10. Security (1 min, optional)
 
 - **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the chart of accounts or any balances.
 - **Wrong passwords:** after **5** wrong passwords a login is locked for 15 minutes ("Too many wrong passwords…").

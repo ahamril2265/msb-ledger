@@ -1452,6 +1452,181 @@ def delete_company(b: DeleteCompanyIn, c: Ctx = Depends(company)):
     return {'ok': True, 'deleted': co['name'], 'documents': counts.get('document', 0)}
 
 
+# ---------------- audit pack (owner edits; owner and bookkeeper can view and download) ----------------
+class NewPack(BaseModel):
+    title: Optional[str] = None
+    date_from: datetime.date
+    date_to: datetime.date
+    compare: bool = True
+
+
+class PackEdit(BaseModel):
+    title: str
+    prepared_by: Optional[str] = None
+    approved_by: Optional[str] = None
+    cover_note: Optional[str] = None
+    edits: dict = {}
+
+
+def _pack_view(c: Ctx):
+    if c.role not in ('admin', 'bookkeeper'): raise HTTPException(403, 'Only the owner and the bookkeeper can open audit packs.')
+
+
+def _pack(cur, c, pid):
+    p = one(cur, "SELECT * FROM audit_pack WHERE id=%s AND company_id=%s", pid, c.cid)
+    if not p: raise HTTPException(404, 'Audit pack not found.')
+    return p
+
+
+def _pack_reports(cur, p):
+    import auditpack
+    return p['snapshot'] if p['status'] == 'final' and p['snapshot'] else auditpack.to_json(auditpack.build(cur, p))
+
+
+@app.get('/api/audit-packs')
+def list_packs(c: Ctx = Depends(company)):
+    _pack_view(c)
+    with tx() as cur:
+        return all_(cur, """SELECT p.id, p.title, p.date_from, p.date_to, p.status, p.updated_at, p.finalized_at, u.full_name finalized_by_name
+                            FROM audit_pack p LEFT JOIN app_user u ON u.id=p.finalized_by WHERE p.company_id=%s ORDER BY p.id DESC""", c.cid)
+
+
+@app.post('/api/audit-packs')
+def new_pack(b: NewPack, c: Ctx = Depends(company)):
+    _owner(c)
+    if b.date_to < b.date_from: raise Rule('The period ends before it starts.')
+    if (b.date_to - b.date_from).days > 800: raise Rule('Choose a period of at most two years.')
+    with tx() as cur:
+        name = one(cur, "SELECT name FROM company WHERE id=%s", c.cid)['name']
+        title = (b.title or '').strip() or f"{name}: audit pack {b.date_from:%d %b %Y} to {b.date_to:%d %b %Y}"
+        pid = one(cur, """INSERT INTO audit_pack(company_id,title,date_from,date_to,compare,prepared_by,created_by)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id""", c.cid, title, b.date_from, b.date_to, b.compare, c.user['full_name'], c.user['id'])['id']
+        engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, 'create', {'from': b.date_from, 'to': b.date_to})
+    return {'id': pid}
+
+
+@app.get('/api/audit-packs/{pid}')
+def get_pack(pid: int, c: Ctx = Depends(company)):
+    _pack_view(c)
+    with tx() as cur:
+        p = _pack(cur, c, pid)
+        reps = _pack_reports(cur, p)
+        co = one(cur, "SELECT name, code, reg_no, address1, address2, city, country, currency_symbol FROM company WHERE id=%s", c.cid)
+        fin = one(cur, "SELECT full_name FROM app_user WHERE id=%s", p['finalized_by']) if p['finalized_by'] else None
+    meta = {k: p[k] for k in ('id', 'title', 'date_from', 'date_to', 'compare', 'prepared_by', 'approved_by', 'cover_note', 'edits', 'status', 'updated_at', 'finalized_at')}
+    return {**meta, 'finalized_by': fin and fin['full_name'], 'company': co, 'reports': reps, 'can_edit': c.role == 'admin' and p['status'] == 'draft'}
+
+
+@app.put('/api/audit-packs/{pid}')
+def save_pack(pid: int, b: PackEdit, c: Ctx = Depends(company)):
+    """Owner only: wording, notes, sign-off names and figure edits. A figure edit needs a reason and keeps the ledger figure."""
+    import auditpack, json
+    _owner(c)
+    if not b.title.strip(): raise Rule('Give the pack a title.')
+    e = b.edits or {}
+    clean = {'titles': {k: str(v)[:200] for k, v in (e.get('titles') or {}).items() if k in auditpack.TITLE and str(v).strip()},
+             'notes': {k: str(v)[:4000] for k, v in (e.get('notes') or {}).items() if k in auditpack.TITLE and str(v).strip()},
+             'labels': {k: str(v)[:300] for k, v in (e.get('labels') or {}).items() if str(v).strip()},
+             'hidden': sorted({str(k) for k in (e.get('hidden') or [])}), 'values': {}}
+    with tx() as cur:
+        p = _pack(cur, c, pid)
+        if p['status'] != 'draft': raise Rule('This pack is final and can no longer be changed. Make a copy to work on a new version.')
+        old_vals = (p['edits'] or {}).get('values', {})
+        for k, v in (e.get('values') or {}).items():
+            parts = k.split('|')
+            if len(parts) != 3 or parts[0] not in auditpack.EDITABLE: raise Rule('Only figures on the statements can be changed; the ledger listings are evidence.')
+            try: val = Decimal(str(v.get('value')).replace(',', ''))
+            except Exception: raise Rule(f'"{v.get("value")}" is not a number.')
+            if abs(val) >= Decimal('1e12'): raise Rule('That figure is far too large.')
+            reason = (v.get('reason') or '').strip()
+            if len(reason) < 3: raise Rule('Give a reason for every changed figure (it is printed in the schedule of edits).')
+            prev = old_vals.get(k)
+            same = prev and str(prev.get('value')) == str(val) and prev.get('reason') == reason
+            clean['values'][k] = prev if same else {'value': str(val), 'reason': reason[:500], 'by': c.user['full_name'],
+                                                     'at': datetime.datetime.now().strftime('%d %b %Y %H:%M')}
+        # hiding is only for lines that are all zero (a hidden non-zero line would make the totals look wrong)
+        test = {**p, 'edits': {**clean, 'hidden': []}}
+        zero_lines = set()
+        for rep in auditpack.build(cur, test):
+            money = [col['key'] for col in rep['columns'] if col['kind'] in ('money', 'qty')]
+            for r in rep['rows']:
+                if r['kind'] == 'line' and all(not (r['cells'].get(m) not in (None, '') and Decimal(str(r['cells'][m])) != 0) for m in money):
+                    zero_lines.add(f'{rep["key"]}|{r["key"]}')
+        bad = [h for h in clean['hidden'] if h not in zero_lines]
+        if bad: raise Rule('Only lines with no amounts can be hidden; change the figure instead (it will be listed in the schedule of edits).')
+        changed = [k for k in clean['values'] if old_vals.get(k) != clean['values'][k]] + [k for k in old_vals if k not in clean['values']]
+        cur.execute("""UPDATE audit_pack SET title=%s, prepared_by=%s, approved_by=%s, cover_note=%s, edits=%s, updated_at=now() WHERE id=%s""",
+                    (b.title.strip()[:200], (b.prepared_by or '').strip() or None, (b.approved_by or '').strip() or None, (b.cover_note or '').strip() or None,
+                     json.dumps(clean), pid))
+        engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, 'edit', {
+            'figures_changed': [{'cell': k, 'from_ledger_to': (clean['values'].get(k) or {}).get('value', 'restored'), 'reason': (clean['values'].get(k) or {}).get('reason')} for k in changed]})
+    return {'ok': True}
+
+
+class Finalize(BaseModel):
+    lock_period: bool = False
+
+
+@app.post('/api/audit-packs/{pid}/finalize')
+def finalize_pack(pid: int, b: Finalize, c: Ctx = Depends(company)):
+    """Owner only: freeze the pack exactly as it is now (it downloads the same forever); optionally lock the period too."""
+    import auditpack, json
+    _owner(c)
+    with tx() as cur:
+        p = _pack(cur, c, pid)
+        if p['status'] != 'draft': raise Rule('This pack is already final.')
+        snap = auditpack.to_json(auditpack.build(cur, p))
+        cur.execute("UPDATE audit_pack SET status='final', snapshot=%s, finalized_by=%s, finalized_at=now(), updated_at=now() WHERE id=%s",
+                    (json.dumps(snap), c.user['id'], pid))
+        if b.lock_period:
+            cur.execute("UPDATE company SET locked_until=greatest(coalesce(locked_until, %s), %s) WHERE id=%s", (p['date_to'], p['date_to'], c.cid))
+        engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, 'finalize', {'lock_period': b.lock_period})
+    return {'ok': True}
+
+
+@app.post('/api/audit-packs/{pid}/copy')
+def copy_pack(pid: int, c: Ctx = Depends(company)):
+    """Owner only: a new draft with the same period and edits (a final pack itself never changes)."""
+    import json
+    _owner(c)
+    with tx() as cur:
+        p = _pack(cur, c, pid)
+        nid = one(cur, """INSERT INTO audit_pack(company_id,title,date_from,date_to,compare,prepared_by,approved_by,cover_note,edits,created_by)
+                          VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""", c.cid, p['title'] + ' (revised)', p['date_from'], p['date_to'], p['compare'],
+                  p['prepared_by'], p['approved_by'], p['cover_note'], json.dumps(p['edits'] or {}), c.user['id'])['id']
+        engine.audit(cur, c.cid, c.user['id'], 'audit_pack', nid, 'copy', {'from_pack': pid})
+    return {'id': nid}
+
+
+@app.delete('/api/audit-packs/{pid}')
+def delete_pack(pid: int, c: Ctx = Depends(company)):
+    _owner(c)
+    with tx() as cur:
+        p = _pack(cur, c, pid)
+        if p['status'] != 'draft': raise Rule('A final pack is kept as a record and cannot be deleted.')
+        cur.execute("DELETE FROM audit_pack WHERE id=%s", (pid,))
+        engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, 'delete', {'title': p['title']})
+    return {'ok': True}
+
+
+@app.get('/api/audit-packs/{pid}/file/{kind}')
+def pack_file(pid: int, kind: str, c: Ctx = Depends(company)):
+    import packfiles
+    _pack_view(c)
+    if kind not in ('pdf', 'xlsx'): raise HTTPException(404)
+    with tx() as cur:
+        p = _pack(cur, c, pid)
+        reps = _pack_reports(cur, p)
+        co = one(cur, "SELECT name, reg_no, address1, address2, city, country, currency_symbol FROM company WHERE id=%s", c.cid)
+        fin = one(cur, "SELECT full_name FROM app_user WHERE id=%s", p['finalized_by']) if p['finalized_by'] else None
+        engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, f'download_{kind}', {})
+    meta = {**p, 'finalized_by_name': fin and fin['full_name']}
+    data = packfiles.pdf(meta, co, reps) if kind == 'pdf' else packfiles.xlsx(meta, co, reps)
+    safe = re.sub(r'[^A-Za-z0-9 ._-]', '', p['title'])[:80].strip() or 'audit-pack'
+    media = 'application/pdf' if kind == 'pdf' else 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    return Response(data, media_type=media, headers={'Content-Disposition': f'attachment; filename="{safe}.{kind}"', 'Cache-Control': 'no-store'})
+
+
 class ResetIn(BaseModel):
     confirm: str
 

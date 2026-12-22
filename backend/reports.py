@@ -8,6 +8,7 @@ SALES_DOCS = ('IV', 'CS', 'DN')
 
 
 def _d(v, default):
+    if isinstance(v, datetime.date): return v
     return datetime.date.fromisoformat(v) if v else default
 
 

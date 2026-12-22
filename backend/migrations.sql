@@ -66,3 +66,15 @@ CREATE TABLE IF NOT EXISTS login_attempt (
 CREATE INDEX IF NOT EXISTS login_attempt_user_at ON login_attempt (username, at);
 CREATE INDEX IF NOT EXISTS login_attempt_ip_at ON login_attempt (ip, at);
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0;
+
+-- Audit packs: period reports the owner can annotate and adjust before issuing them (every figure edit is kept with its reason)
+CREATE TABLE IF NOT EXISTS audit_pack (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company,
+  title text NOT NULL, date_from date NOT NULL, date_to date NOT NULL, compare boolean NOT NULL DEFAULT true,
+  prepared_by text, approved_by text, cover_note text,
+  edits jsonb NOT NULL DEFAULT '{}'::jsonb,
+  status text NOT NULL DEFAULT 'draft' CHECK (status IN ('draft','final')),
+  snapshot jsonb, created_by int REFERENCES app_user, created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(), finalized_by int REFERENCES app_user, finalized_at timestamptz
+);
+CREATE INDEX IF NOT EXISTS audit_pack_company ON audit_pack(company_id);
