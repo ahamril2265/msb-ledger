@@ -1,36 +1,144 @@
-# MSB Ledger: demo script (empty start, about 10 minutes)
+# MSB Ledger: demo script for the judges (about 15 minutes)
 
-**The system starts empty.** No company data and no logins. Opening `/admin` goes straight into setup (no sign-in page); the last step creates the owner's login, so judges see the whole journey from a blank system. To reset after a rehearsal: `python seed_sample.py --empty --yes` (DEPLOY.md, step 2).
+**Site:** https://msb-ledger.vercel.app. It works on a laptop, a tablet (the till has a touch mode) and a phone (the field-sales page).
 
-**Pitch (20 s):** Two companies run on two different systems: Rockwin on SQL Account and Mustawa on Peachtree 2005. MSB Ledger brings both into one place with SQL Account's accounting rules, and adds what Peachtree did better: guided company setup and profit on every sale.
+**The story in one line:** Rockwin keeps its books in SQL Account and Mustawa in Peachtree 2005. MSB Ledger brings both into one system that follows SQL Account's accounting rules, and adds what Peachtree did well: guided company setup and profit worked out on every sale. Around that it adds a phone page for field sales and a touch-screen till.
 
-**Logins:** none exist until setup finishes. In the wizard's *Your login* step, choose the owner's username and password, and leave *Also create sample staff logins* ticked so every page can be tried (password `demo123`):
+Every figure below was worked out by hand and checked against the system in a full test run, so judges can verify the accounting as they go.
+
+---
+
+## Before the demo (presenter)
+
+1. **Start from an empty system**, so the judges see the whole journey. Either:
+   - signed in as owner: *Settings → Backup & reset → Download backup*, then *Reset everything* (type `RESET`); or
+   - on the office PC: `python seed_sample.py --empty --yes` with `DATABASE_URL` set to Neon (see DEPLOY.md).
+2. Open https://msb-ledger.vercel.app/admin and check that it shows **Start MSB Ledger**.
+3. Have a second browser window ready (or a phone) for the field-sales page, and a tablet if you have one for the till.
+
+**Logins.** None exist until setup finishes. At the *Your login* step you create the owner. Leave *Also create sample staff logins* ticked so every page can be tried. Those staff logins use the password `demo123`:
+
 | Page | Login | Role |
 |---|---|---|
 | `/admin` | the owner you create | Owner: everything |
 | `/admin` | `books`, `counter`, `store` | Bookkeeper, counter sales, storekeeper |
-| `/sales` | `ali`, `siti` | Field salespeople |
-| `/pos` | `till1` | Cashier (sells for the first company set up) |
+| `/sales` | `ali`, `siti` | Field salespeople (phone) |
+| `/pos` | `till1` | Cashier |
 
-1. **Start screen and company setup (2.5 min).** Open `/admin`: no sign-in page; a start screen like Peachtree's offers *Open an existing company* (backup file), *Create a new company*, *Explore a sample company*, a guided tour and *Convert from SQL Account or Peachtree*. Click the moon (top right) to show dark mode, then *Create a new company*. The wizard follows Peachtree's New Company Setup:
-   - *Company*: name (for example Mustawa Sdn Bhd), business type, registration no., address. Next with an empty name is refused.
-   - *Chart of accounts*: pick *Distribution company* and click *View chart of accounts*: the accounts posting needs are marked. (Also offered: copy a company's chart, or only the essentials.)
-   - *Accounting method*: accrual, as in SQL Account. *Posting method*: real time (or batch: drafts first, reviewed, then posted).
-   - *Accounting periods*: financial-year start and first month of data; earlier dates are blocked. *Defaults*: customer and supplier terms, credit limit, currency.
-   - *Your login*: owner name, username and password (typed twice); sample staff logins ticked.
-   - *Finish*: you're signed in as the owner → *Open*. The dashboard is empty and ready. Sign out and back in to show the sign-in page now makes sense.
-2. **Opening position (1 min).** *Journal entries → New*: bank 50,000 Dr / Share Capital 50,000 Cr → *Save & post*. The dashboard's Cash & bank shows 50,000.
-3. **Masters (1.5 min).** *Suppliers → New* (terms default from setup). *Items & stock → New item*: code, price, a pack size (e.g. BAG of 300) and a barcode. *Customers → New*: terms and credit limit already filled in from setup; each customer gets its own ledger account.
-4. **Buying stock (1 min).** *Purchase orders → New* → *Make goods received* → *Make purchase invoice*. *Items & stock* shows the quantity and the weighted average cost.
-5. **Field salesperson and approval (1.5 min).** `/sales` as `ali` on a phone-sized window: search the item, see stock and price, pick the customer, submit. Back in `/admin` as owner: *Order approvals* → change a quantity → *Approve*: it becomes a sales order.
-6. **Order to cash (1.5 min).** Sales order → *Make delivery order* → *Save & post* → *Make invoice* → *Save & post*. On the invoice, *Receive payment*: everything is filled in, only the reference is typed. The invoice shows Paid with its payment history.
-7. **POS till (1 min).** `/pos` as `till1`: *Open counter* with a float, scan or type the item code, pay *Cash* with change due, print the receipt, then *Close counter* with a note-by-note cash count.
-8. **Reports (45 s).** *Reports → Profit & loss*: sales, cost of goods sold on every sale, gross profit. *Balance sheet*: "assets = liabilities + equity". *Stock value* equals the stock account.
-9. **A second company (optional, 45 s).** Company picker → *+ Set up a new company…* → *Copy the chart of accounts from an existing company*. The picker now offers *Both companies (combined)*.
+---
 
-10. **Sign out (15 s).** The Office page returns to the start screen: *Open an existing company* signs in and lists the companies to choose from, like Peachtree's Open dialog.
-11. **Running it for real (1 min).** *Users & logins* → *New login*: a cashier for the till, with role, password and which page they sign in at. *Settings → Backup & reset*: download a backup (one file with everything), restore it, or reset back to the start screen.
+## 1. Start screen and company setup (3 min)
+
+Open `/admin`. There is no sign-in page yet. Instead a start screen modelled on Peachtree's *Start Peachtree* window offers:
+- *Open an existing company* (a backup file)
+- *Create a new company*
+- *Explore a sample company*
+- *Take a guided tour*
+- *Convert from SQL Account or Peachtree*
+- *Exit*
+
+Click the **moon** (top right) to show dark mode, then switch back. Choose **Create a new company**. The wizard follows Peachtree's *New Company Setup*:
+
+| Step | Enter | Point out |
+|---|---|---|
+| Company | `Seri Ujian Trading Sdn Bhd`, registration `RC/00055555`, address in Kiulap, Bandar Seri Begawan | Brunei districts; Next with an empty name is refused |
+| Chart of accounts | **Distribution company**, then *View chart of accounts* | 41 accounts; the ones posting needs are marked. Also offered: copy another company's chart, or only the essentials |
+| Accounting method | Accrual | As in SQL Account. Cash is shown, greyed out, with the reason |
+| Posting method | Real time | Batch = drafts first, reviewed, then posted |
+| Accounting periods | January year start, first month = this month | Earlier dates are blocked |
+| Defaults | 30 days, B$ 5,000 credit limit | Used automatically for new customers and suppliers |
+| Your login | Owner name, username, password typed twice | Staff logins ticked |
+
+**Finish** signs you in as the owner. Click **Open**: an empty dashboard.
+
+## 2. Opening balance and master data (2 min)
+
+- **Journal entries → New:** Bank (1010) debit **50,000**, Share Capital (3000) credit **50,000**, then *Save & post*. The account pickers search by code.
+- **Suppliers → New:** `S001` *Test Plastics Supplier*. Payment terms fill in as 30 days from setup.
+- **Customers → New:** `C001` *Kedai Ujian Satu*. Credit limit 5,000 and 30 days fill in from setup. Each customer gets its own ledger account, as in SQL Account.
+- **Items & stock → New item:**
+  - code `T1013`, *Test Bag 10x13*, base unit `PKT`, price **0.50**, barcode `299990000011`, reorder at 500;
+  - *Add pack size*: `BAG` = **100** PKT at **45.00**.
+
+## 3. Buying stock (1.5 min)
+
+1. **Purchase orders → New:** supplier S001, item T1013, unit **BAG**, quantity **20**, price **30.00**. Total 600.00. *Save & confirm*.
+2. **Make goods received → Save & post.** The ledger shows Stock 600 debit and Goods Received Not Invoiced 600 credit.
+3. **Make purchase invoice → Save & post.** Goods Received Not Invoiced is cleared and the supplier is owed 600.
+4. **Pay supplier:** the payment window is already filled in (600.00 from the bank, "Payment for PI-00001"). *Record payment*. The invoice shows **PAID**.
+5. **Items & stock → T1013:** **2,000 PKT** at an average cost of **0.30**, with a stock card showing every movement.
+
+## 4. Field sales on a phone, then approval (2 min)
+
+1. In the second window (phone-sized), open `/sales` and sign in as `ali`. *Check stock* shows 2,000 PKT and the selling prices, **but no cost**.
+2. *New order:* type `C001` and it shows how much the customer already owes. Add T1013, switch to **BAG**, quantity **3**. Total 135.00. *Submit for approval*.
+3. Back in `/admin` as owner, the dashboard says **"1 order from field sales waiting for approval"** → *Review now*. Open REQ-00001 and change the quantity to **4**. The original request ("Salesperson asked: 3") stays visible. Add a note, then **Approve & create sales order**. It becomes SO-00001.
+4. On the phone, *My orders* shows it as **Approved**, with the owner's change highlighted.
+
+## 5. Order to cash (2 min)
+
+1. **SO-00001 → Make delivery order → Save & post.** Cost of goods sold is exactly **120.00** (400 PKT × 0.30): profit is worked out on every sale.
+2. **Make invoice → Save & post.** Customer 180 debit, Sales 180 credit. No second cost entry, because the delivery order already took the stock.
+3. **Receive payment** on the invoice. Everything is filled in; change the amount to **100** and the window says *"Part-paid, B$ 80.00 left"*. Record it. The invoice shows **PART-PAID** with its payment history.
+4. **Receive payment** again: it suggests exactly **80.00**. Record it, and the invoice shows **PAID** (OR-00001 + OR-00002).
+5. **Customer receipts:** the *For invoice(s)* column shows which invoices each receipt paid. Search by an invoice number to find its payments.
+
+## 6. The till: keyboard and touch (2.5 min)
+
+Open `/pos` and sign in as `till1`. The till sells for the company you set up.
+
+1. **Touch mode.** On a tablet it switches on by itself; on a laptop tap **Touch mode** in the top bar.
+2. **Open the counter:** tap **1 5 0** on the number pad for a B$ 150 float. No on-screen keyboard appears.
+3. **Ringing up:** product tiles fill the screen, filtered by category. Tap *Test Bag 10x13* **twice**. In the bill on the right, use the big **−/+** buttons, or select a line and tap **QTY** to type a quantity on the pad.
+4. **Barcode scanner:** without tapping the search box, scan `299990000011` (a USB or Bluetooth scanner types it). The item is added, and no on-screen keyboard pops up.
+5. **PAY:** choose Cash, tap the amount handed over on the pad (or a quick note button), and the change shows. *Complete bill* prints a till-sized receipt.
+6. **Keyboard mode:** tap *Keyboard mode* to show the SQL-POS-style grid. Type `10*T1013` + Enter to add 10 at once. Keys: F2 products, F4 hold, F10 pay.
+7. **Close counter:**
+   - the summary lists sales per payment type and the cash expected;
+   - in touch mode, count the drawer with **−/+** for each note and coin;
+   - any difference needs an explanation;
+   - the closing report prints.
+
+## 7. Reports: the accounting adds up (1.5 min)
+
+The figures follow from the steps above. If the till sold **N packets** of T1013 at 0.50 (for example N = 13 after two taps, one scan and `10*T1013`), the reports show:
+
+| Report | Formula | With N = 13 |
+|---|---|---|
+| Profit & loss: sales | 180 + 0.50 × N | **186.50** |
+| Cost of goods sold | 120 + 0.30 × N | **123.90** |
+| Profit | 60 + 0.20 × N | **62.60** |
+| Balance sheet | Cash 0.50 × N + Bank 49,580 + Stock 0.30 × (1,600 − N) = 50,000 + profit | 6.50 + 49,580 + 476.10 = **50,062.60** |
+| Stock value | 0.30 × (1,600 − N), *"matches the stock account exactly"* | **476.10** |
+
+The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's opening float is drawer cash, not a bookkeeping entry, so it doesn't appear here.
+
+## 8. Running it as a real business (1.5 min)
+
+- **Users & logins:** *New login* creates a cashier with a role and password, and shows which page they sign in at. Switching a login off signs that person out at their next click.
+- **Settings:** company details and defaults are editable; *Period lock* closes a month.
+- **Backup & reset:** one file with everything; restore it, or reset to the start screen.
+- **Delete this company:** you type the company's name to confirm.
+- **A second company:** company picker → *+ Set up a new company…* → copy the first company's chart. The picker then offers *All companies (combined)*: reports for both, with sales between the companies removed.
+
+## 9. Security (1 min, optional)
+
+- **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the chart of accounts or any balances.
+- **Wrong passwords:** after **5** wrong passwords a login is locked for 15 minutes ("Too many wrong passwords…").
+- **Password changes:** changing your password (*menu under your name*) signs out every other session of that login immediately.
+- **Under the hood:**
+  - passwords are bcrypt-hashed and sessions are signed tokens;
+  - every page has browser protection headers;
+  - all database queries are parameterised;
+  - 101 + 423 automated checks run on every change.
+
+## Talking points: the integration
+
+- **Real books imported:** the importers read Rockwin's SQL Account backup (Firebird) and Mustawa's Peachtree 2005 company files (`.ptb`, through a Btrieve reader written for this project). Re-importing is tested.
+- **Old books that don't balance** keep the difference visible in an *Opening Balance Suspense* account, never hidden (SQL Account's opening balances were out by B$ 506,151.82).
+- **No real company data on the live site**, only what you type in or the sample company.
 
 **Tips**
 - Every dropdown is searchable: type a code or part of a name, then press Enter.
-- Settings → *Company information & defaults* changes anything from setup later (owner only); *Period lock* closes months.
+- After the demo, reset again (Before the demo, step 1) so the next judge starts clean.
+- If a page looks out of date after a deployment, reload once. The site tells browsers not to keep old copies.

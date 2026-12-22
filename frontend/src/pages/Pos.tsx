@@ -4,12 +4,15 @@ import { useDebouncedValue } from '@mantine/hooks'
 import {
   IconBarcode, IconLogout, IconReceipt, IconPrinter, IconX, IconCashRegister, IconArrowBigDownLines, IconArrowBigUpLines,
   IconLock, IconListSearch, IconTag, IconHistory, IconPlayerPause, IconPlayerPlay, IconTrash, IconHome, IconLayoutGrid, IconUser,
+  IconHandFinger, IconKeyboard, IconMinus, IconPlus,
 } from '@tabler/icons-react'
 import { api, ok } from '../api'
 import { useApp, qty as fq } from '../app-context'
 import { CustomerSelect } from '../components/Pickers'
 import ThemeToggle from '../components/ThemeToggle'
 import { OpenCounter, CashMove, CloseCounter, ZReport } from '../components/PosShift'
+import NumPad from '../components/NumPad'
+import { useTouchMode } from '../components/touch'
 
 interface Line { key: number; item: any; uom: string; rate: number; price: number; listPrice: number; qty: number; discount: number }
 interface Pay { paytype: any; amount: number; reference: string }
@@ -30,8 +33,14 @@ export default function Pos() {
   const [items, setItems] = useState<any[]>([]); const [paytypes, setPaytypes] = useState<any[]>([])
   const [lines, setLines] = useState<Line[]>([]); const [sel, setSel] = useState<number | null>(null)
   const [customer, setCustomer] = useState<any>(null)
+  const [touchMode, setTouchMode] = useTouchMode()
   const [q, setQ] = useState(''); const scanRef = useRef<HTMLInputElement>(null)
-  const focusScan = () => setTimeout(() => scanRef.current?.focus(), 60)
+  const qRef = useRef(''); qRef.current = q
+  const focusScan = () => setTimeout(() => {
+    if (touchMode) { const a = document.activeElement as HTMLElement | null; if (a?.tagName === 'INPUT') a.blur() }
+    else scanRef.current?.focus()
+  }, 60)
+  const [tileGroup, setTileGroup] = useState<string | null>(null)
   // dialogs
   const [opening, setOpening] = useState(false); const [closing, setClosing] = useState(false); const [z, setZ] = useState<any>(null)
   const [cashMove, setCashMove] = useState<'in' | 'out' | null>(null); const [paying, setPaying] = useState(false)
@@ -73,8 +82,8 @@ export default function Pos() {
   // Each scan is taken out of the box the moment Enter is pressed and looked up in order, so a second scan that
   // arrives while the first is still being looked up can never be glued onto the end of the first code.
   const scanQueue = useRef(Promise.resolve())
-  const scan = () => {
-    const code = q.trim(); if (!code) { if (lines.length) setPaying(true); return }
+  const scan = (typed?: string) => {
+    const code = (typed ?? q).trim(); if (!code) { if (lines.length) setPaying(true); return }
     setQ('')
     scanQueue.current = scanQueue.current.then(() => lookup(code)).catch(() => {})
   }
@@ -129,6 +138,12 @@ export default function Pos() {
         Delete: remove,
       }
       if (map[e.key]) { e.preventDefault(); map[e.key]() }
+      const tag = (document.activeElement as HTMLElement | null)?.tagName
+      if (touchMode && tag !== 'INPUT' && tag !== 'TEXTAREA' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'Enter') { e.preventDefault(); if (qRef.current) scan(qRef.current) }
+        else if (e.key.length === 1) { e.preventDefault(); setQ(v => v + e.key) }
+        else if (e.key === 'Backspace') { e.preventDefault(); setQ(v => v.slice(0, -1)) }
+      }
       if ((e.key === '+' || e.key === '-') && document.activeElement === scanRef.current && !q) { e.preventDefault(); upd(l => ({ qty: Math.max(1, l.qty + (e.key === '+' ? 1 : -1)) })) }
     }
     window.addEventListener('keydown', h); return () => window.removeEventListener('keydown', h)
@@ -144,6 +159,9 @@ export default function Pos() {
         <Badge color={shift ? 'teal' : 'red'} variant="filled">{shift ? `OPEN · ${shift.shift_no}` : "CLOSED"}</Badge>
       </Group>
       <Group gap="md" wrap="nowrap">
+        <Button size="xs" variant="subtle" color="gray.3" leftSection={touchMode ? <IconKeyboard size={16} /> : <IconHandFinger size={16} />}
+          onClick={() => { setTouchMode(!touchMode); focusScan() }} aria-label={touchMode ? 'Switch to keyboard mode' : 'Switch to touch mode'}>
+          {touchMode ? 'Keyboard mode' : 'Touch mode'}</Button>
         <ThemeToggle variant="subtle" />
         <div style={{ textAlign: 'right' }}><Text size="sm" fw={600}>{me!.user.full_name}</Text>
           <Text size="xs" c="gray.4">{clock.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })} {clock.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</Text></div>
@@ -214,14 +232,95 @@ export default function Pos() {
     <Button size="md" px={6} variant="default" color={opts.color} disabled={opts.supOnly && !sup} onClick={() => { onClick(); focusScan() }} className="pos-fn">
       <Stack gap={0} align="center"><span>{label}</span>{opts.k && <Text size="9px" c="dimmed">{opts.k}</Text>}</Stack>
     </Button>)
-  return (
-    <div className="pos-root">
-      {top}
+
+  // ---------------- till, touch mode (SQL-POS touch screen): product buttons on screen, bill on the right ----------------
+  const groups = [...new Set(items.map(i => i.item_group).filter(Boolean))].sort() as string[]
+  const tiles = items.filter(i => (!tileGroup || i.item_group === tileGroup)
+    && (!q || (i.code + ' ' + i.description + ' ' + (i.barcode || '')).toLowerCase().includes(q.toLowerCase()))).slice(0, 120)
+  const big = (label: string, icon: any, onClick: () => void, opts: { supOnly?: boolean; color?: string; disabled?: boolean } = {}) => (
+    <Button h={60} px={4} variant="default" color={opts.color} disabled={opts.disabled || (opts.supOnly && !sup)} onClick={onClick} className="pos-fn"
+      styles={{ label: { flexDirection: 'column', gap: 2, lineHeight: 1.1 } }}>{icon}<span>{label}</span></Button>)
+  const touchBody = (
+      <div className="pos-body touch">
+        <div className="pos-left">
+          <form onSubmit={e => { e.preventDefault(); scan() }}>
+            <Group gap={6} wrap="nowrap">
+              <TextInput ref={scanRef} size="lg" style={{ flex: 1 }} leftSection={<IconBarcode />} placeholder="Search products, or scan"
+                value={q} onChange={e => setQ(e.currentTarget.value)} rightSection={q ? <ActionIcon size="lg" variant="subtle" onClick={() => setQ('')} aria-label="Clear search"><IconX size={20} /></ActionIcon> : null} />
+            </Group>
+          </form>
+          <ScrollArea type="never" my={8}><Group gap={6} wrap="nowrap">
+            <Button size="md" radius="xl" style={{ flexShrink: 0 }} variant={tileGroup ? 'default' : 'filled'} onClick={() => setTileGroup(null)}>All</Button>
+            {groups.map(g => <Button key={g} size="md" radius="xl" style={{ flexShrink: 0 }} variant={tileGroup === g ? 'filled' : 'default'} onClick={() => setTileGroup(tileGroup === g ? null : g)}>{g}</Button>)}
+          </Group></ScrollArea>
+          <div className="pos-tiles">
+            <SimpleGrid cols={{ base: 2, sm: 3, lg: 4, xl: 5 }} spacing={8}>
+              {tiles.map(it => {
+                const u = unitsOf(it)[0]; const noPrice = !(Number(u.price) > 0)
+                return <UnstyledButton key={it.id} className="pos-tile" style={noPrice ? { opacity: 0.5 } : undefined} onClick={() => add(it)} aria-label={`Add ${it.description}`}>
+                  <Text fw={700} lineClamp={2} lh={1.25}>{it.description}</Text><Text size="xs" c="dimmed">{it.code}</Text>
+                  <Group justify="space-between" mt="auto" wrap="nowrap">{noPrice ? <Text size="sm" c="orange.8" fw={600}>No price</Text>
+                    : <Text fw={800} size="lg" c="var(--mantine-color-blue-text)">{money(u.price)}<Text span size="xs" c="dimmed" fw={500}> /{u.uom}</Text></Text>}
+                    <Badge size="sm" variant="light" color={Number(it.qty_on_hand) <= 0 ? 'red' : 'teal'}>{fq(it.qty_on_hand)}</Badge></Group>
+                </UnstyledButton>
+              })}
+              {!tiles.length && <Text c="dimmed" py="xl">No products match.</Text>}
+            </SimpleGrid>
+          </div>
+          <div className="pos-fnbar touch">
+            {big('QTY', <Text fw={800} size="lg">123</Text>, () => current && setAsk({ title: 'Quantity', value: current.qty, apply: v => v > 9999 ? ok('Quantity can be at most 9999.') : upd({ qty: Math.max(0.0001, v) }) }), { disabled: !current })}
+            {big('UOM', <IconLayoutGrid size={20} />, () => upd(l => { const us = unitsOf(l.item); const i = us.findIndex((u: any) => u.uom === l.uom); const u = us[(i + 1) % us.length]; return { uom: u.uom, rate: Number(u.rate), price: Number(u.price), listPrice: Number(u.price), discount: 0 } }), { disabled: !current })}
+            {big('PRICE', <IconTag size={20} />, () => current && setAsk({ title: 'New unit price', value: current.price, apply: v => upd({ price: v }) }), { supOnly: true, disabled: !current })}
+            {big('DISC', <Text fw={800}>-$</Text>, () => current && setAsk({ title: 'Discount amount for this line', value: current.discount, apply: v => upd({ discount: v }) }), { supOnly: true, disabled: !current })}
+            {big('DISC %', <Text fw={800}>-%</Text>, () => current && setAsk({ title: 'Discount % for this line', value: 0, apply: v => upd(l => ({ discount: r2(l.qty * l.price * v / 100) })) }), { supOnly: true, disabled: !current })}
+            {big('Stock', <IconListSearch size={20} />, () => current ? ok(`${current.item.code}: ${fq(current.item.qty_on_hand)} ${current.item.base_uom} in stock`) : setChecker(true))}
+            {big('Delete', <IconTrash size={20} />, remove, { color: 'red', disabled: !current })}
+          </div>
+        </div>
+
+        <div className="pos-right">
+          <div className="pos-display">
+            <Text size="xs" c="gray.5">{lines.length} lines · {fq(count)} items</Text>
+            <Text className="pos-display-total">{total.toFixed(2)}</Text>
+            <Text size="xs" c="gray.5">TOTAL ({posCompany?.currency_symbol})</Text>
+          </div>
+          <Group justify="space-between" px="sm" py={6} className="pos-cust">
+            <Group gap={6}><IconUser size={18} /><Text fw={600}>{customer ? `${customer.code} · ${customer.name}` : 'Walk-in customer'}</Text></Group>
+            <Button size="sm" variant="light" onClick={() => setCustOpen(true)}>{customer ? 'Change' : 'Customer'}</Button>
+          </Group>
+          <div className="pos-lines">
+            {lines.map(l => (
+              <div key={l.key} className={'pos-line touch' + (sel === l.key ? ' sel' : '')} onClick={() => setSel(l.key)} role="button" aria-label={`Select ${l.item.description}`}>
+                <Group justify="space-between" wrap="nowrap" gap={6}>
+                  <div style={{ minWidth: 0, flex: 1 }}><Text fw={700} lineClamp={1}>{l.item.description}</Text>
+                    <Text size="sm" c="dimmed">{l.uom} × {l.price.toFixed(2)}{l.discount ? ` − ${l.discount.toFixed(2)}` : ''}</Text></div>
+                  <ActionIcon size={44} variant="light" radius="md" onClick={e => { e.stopPropagation(); setSel(l.key); setLines(ls => ls.map(x => x.key === l.key ? { ...x, qty: Math.max(1, x.qty - 1) } : x)) }} aria-label="One less"><IconMinus size={20} /></ActionIcon>
+                  <Text fw={800} size="lg" w={44} ta="center">{fq(l.qty)}</Text>
+                  <ActionIcon size={44} variant="light" radius="md" onClick={e => { e.stopPropagation(); setSel(l.key); setLines(ls => ls.map(x => x.key === l.key ? { ...x, qty: Math.min(9999, x.qty + 1) } : x)) }} aria-label="One more"><IconPlus size={20} /></ActionIcon>
+                  <Text fw={800} w={76} ta="right">{(l.qty * l.price - l.discount).toFixed(2)}</Text>
+                </Group>
+              </div>))}
+            {!lines.length && <Stack align="center" py={40} gap={4}><IconHandFinger size={36} color="#bbb" /><Text c="dimmed">Tap a product to start a bill</Text></Stack>}
+          </div>
+          <SimpleGrid cols={3} spacing={6} px="sm" pt={6}>
+            <Button h={48} variant="light" color="yellow" leftSection={<IconPlayerPause size={18} />} onClick={hold}>Hold</Button>
+            <Button h={48} variant="light" color="yellow" leftSection={<IconPlayerPlay size={18} />} onClick={() => setResumeOpen(true)}>Resume{held.length ? ` (${held.length})` : ''}</Button>
+            <Button h={48} variant="light" color="red" leftSection={<IconTrash size={18} />} onClick={() => { if (lines.length && window.confirm('Clean all lines of this bill?')) { setLines([]); setSel(null); setCustomer(null) } }}>Clean</Button>
+            <Button h={48} variant="light" leftSection={<IconReceipt size={18} />} onClick={lastReceipt}>Last rcpt</Button>
+            <Button h={48} variant="light" leftSection={<IconHistory size={18} />} onClick={openBills}>Bills</Button>
+            <Button h={48} variant="light" color="orange" leftSection={<IconLock size={18} />} onClick={() => { if (lines.length) return ok('Finish or hold the current bill first.'); loadShift().then(() => setClosing(true)) }}>Close</Button>
+          </SimpleGrid>
+          <div className="pos-pay">
+            <Button fullWidth h={72} fz={22} color="teal" disabled={!lines.length} onClick={() => setPaying(true)}>PAY {money(total)}</Button>
+          </div>
+        </div>
+      </div>)
+  const gridBody = (
       <div className="pos-body">
         <div className="pos-left">
           <form onSubmit={e => { e.preventDefault(); scan() }}>
             <Group gap={6} wrap="nowrap">
-              <TextInput ref={scanRef} size="lg" autoFocus style={{ flex: 1 }} leftSection={<IconBarcode />} placeholder="Scan barcode, or type code / name, or 5*CODE for quantity 5. Enter on empty = Pay"
+              <TextInput ref={scanRef} size="lg" autoFocus={!touchMode} style={{ flex: 1 }} leftSection={<IconBarcode />} placeholder="Scan barcode, or type code / name, or 5*CODE for quantity 5. Enter on empty = Pay"
                 value={q} onChange={e => setQ(e.currentTarget.value)} rightSection={q ? <ActionIcon variant="subtle" onClick={() => { setQ(''); focusScan() }} aria-label="Clear"><IconX size={18} /></ActionIcon> : null} />
               <Button size="lg" variant="light" leftSection={<IconLayoutGrid size={18} />} onClick={() => setTouch(true)}>Products <Kbd ml={6}>F2</Kbd></Button>
             </Group>
@@ -289,10 +388,14 @@ export default function Pos() {
             <Button fullWidth size="xl" color="teal" disabled={!lines.length} onClick={() => setPaying(true)}>PAY {money(total)} <Kbd ml="sm">F10</Kbd></Button>
           </div>
         </div>
-      </div>
+      </div>)
+  return (
+    <div className={'pos-root' + (touchMode ? ' touch' : '')}>
+      {top}
+      {touchMode ? touchBody : gridBody}
 
       {dialogs}
-      <Payment opened={paying} total={total} paytypes={paytypes} onClose={() => { setPaying(false); focusScan() }}
+      <Payment opened={paying} touch={touchMode} total={total} paytypes={paytypes} onClose={() => { setPaying(false); focusScan() }}
         onPaid={async (payments, tendered) => {
           const r = await api('/pos/sale', { body: {
             lines: lines.map(l => ({ item_id: l.item.id, qty: l.qty, uom: l.uom, discount: l.discount, unit_price: l.price !== l.listPrice ? l.price : null })),
@@ -304,14 +407,20 @@ export default function Pos() {
       <Modal opened={custOpen} onClose={() => setCustOpen(false)} title="Customer for this bill" centered>
         <CustomerSelect size="md" label="Search code or name" value={customer?.id ?? null} onChange={(_, row) => { setCustomer(row || null); setCustOpen(false); focusScan() }} data-autofocus />
       </Modal>
-      <AskNumber ask={ask} onClose={() => { setAsk(null); focusScan() }} />
+      <AskNumber ask={ask} touch={touchMode} onClose={() => { setAsk(null); focusScan() }} />
     </div>
   )
 }
 
-function AskNumber({ ask, onClose }: { ask: null | { title: string; value: number; apply: (v: number) => void }; onClose: () => void }) {
-  const [v, setV] = useState<number>(0)
-  useEffect(() => { if (ask) setV(ask.value) }, [ask])
+function AskNumber({ ask, onClose, touch }: { ask: null | { title: string; value: number; apply: (v: number) => void }; onClose: () => void; touch?: boolean }) {
+  const [v, setV] = useState<number>(0); const [typed, setTyped] = useState('')
+  useEffect(() => { if (ask) { setV(ask.value); setTyped('') } }, [ask])
+  if (touch) return (
+    <Modal opened={!!ask} onClose={onClose} centered size="sm" title={<Text fw={700} size="lg">{ask?.title}</Text>}>
+      <Text className="pos-pad-display">{typed || String(v)}</Text>
+      <NumPad value={typed} onChange={setTyped} onEnter={() => { ask!.apply(typed === '' ? v : Number(typed)); onClose() }} />
+    </Modal>
+  )
   return (
     <Modal opened={!!ask} onClose={onClose} centered size="xs" title={<Text fw={700}>{ask?.title}</Text>}>
       <form onSubmit={e => { e.preventDefault(); ask!.apply(v); onClose() }}>
@@ -323,10 +432,11 @@ function AskNumber({ ask, onClose }: { ask: null | { title: string; value: numbe
 }
 
 /** Payment screen: up to 3 payment types, cash with change. */
-function Payment({ opened, total, paytypes, onClose, onPaid }: { opened: boolean; total: number; paytypes: any[]; onClose: () => void; onPaid: (p: Pay[], tendered: number | null) => Promise<void> }) {
+function Payment({ opened, total, paytypes, onClose, onPaid, touch }: { opened: boolean; total: number; paytypes: any[]; onClose: () => void; onPaid: (p: Pay[], tendered: number | null) => Promise<void>; touch?: boolean }) {
   const { money } = useApp()
   const [pays, setPays] = useState<Pay[]>([]); const [active, setActive] = useState<any>(null); const [amount, setAmount] = useState(''); const [ref, setRef] = useState('')
   const [tendered, setTendered] = useState(''); const [busy, setBusy] = useState(false)
+  const [padFor, setPadFor] = useState<'tendered' | 'amount'>('tendered')   // touch mode: which box the number pad types into
   useEffect(() => { if (opened) { const cash = paytypes.find(p => p.kind === 'cash'); setPays([]); setActive(cash); setAmount(''); setRef(''); setTendered('') } }, [opened])
   const paid = r2(pays.reduce((s, p) => s + p.amount, 0)); const remaining = r2(total - paid)
   const cashPart = r2(pays.filter(p => p.paytype.kind === 'cash').reduce((s, p) => s + p.amount, 0))
@@ -353,27 +463,32 @@ function Payment({ opened, total, paytypes, onClose, onPaid }: { opened: boolean
       </Group>
       <SimpleGrid cols={paytypes.length > 4 ? 5 : paytypes.length} spacing={6}>
         {paytypes.map(p => <Button key={p.id} size="md" px={4} variant={active?.id === p.id ? 'filled' : 'light'} color={p.kind === 'cash' ? 'teal' : p.kind === 'card' ? 'blue' : 'grape'}
-          onClick={() => { setActive(p); setAmount('') }} disabled={remaining <= 0}>{p.name}</Button>)}
+          onClick={() => { setActive(p); setAmount(''); setPadFor(p.kind === 'cash' ? 'tendered' : 'amount') }} disabled={remaining <= 0}>{p.name}</Button>)}
       </SimpleGrid>
       {remaining > 0 && active && <Group grow mt="sm" align="flex-end">
-        <TextInput size="md" label={`${active.name} amount`} placeholder={remaining.toFixed(2)} value={amount} onChange={e => setAmount(e.currentTarget.value.replace(/[^0-9.]/g, ''))} />
+        <TextInput size="md" label={`${active.name} amount`} placeholder={remaining.toFixed(2)} value={amount} onChange={e => setAmount(e.currentTarget.value.replace(/[^0-9.]/g, ''))}
+          readOnly={touch} inputMode={touch ? 'none' : 'decimal'} onFocus={() => setPadFor('amount')} onClick={() => setPadFor('amount')}
+          styles={touch && padFor === 'amount' ? { input: { borderColor: 'var(--mantine-color-teal-6)', borderWidth: 2 } } : undefined} />
         {active.kind !== 'cash' && <TextInput size="md" label="Approval / ref no." value={ref} onChange={e => setRef(e.currentTarget.value)} />}
         {(pays.length < 2) && <Button size="md" variant="light" onClick={addPay}>Split: add another payment</Button>}
       </Group>}
+      {touch && willCash <= 0 && remaining > 0 && <div style={{ marginTop: 8 }}><NumPad size={42} value={amount} onChange={setAmount} /></div>}
       {pays.length > 0 && <Table mt="sm" fz="sm"><Table.Tbody>{pays.map((p, i) => <Table.Tr key={i}><Table.Td>{p.paytype.name}{p.reference ? ` · ${p.reference}` : ''}</Table.Td>
         <Table.Td className="num" fw={600}>{money(p.amount)}</Table.Td><Table.Td w={30}><ActionIcon size="sm" variant="subtle" color="red" onClick={() => setPays(pays.filter((_, j) => j !== i))} aria-label="Remove"><IconX size={14} /></ActionIcon></Table.Td></Table.Tr>)}</Table.Tbody></Table>}
       {willCash > 0 && <>
         <TextInput mt="md" size="xl" label="Cash received" value={tendered} placeholder={willCash.toFixed(2)} onChange={e => setTendered(e.currentTarget.value.replace(/[^0-9.]/g, ''))}
-          styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />
+          readOnly={touch} inputMode={touch ? 'none' : 'decimal'} onFocus={() => setPadFor('tendered')} onClick={() => setPadFor('tendered')}
+          styles={{ input: { textAlign: 'right', fontWeight: 700, ...(touch && padFor === 'tendered' ? { borderColor: 'var(--mantine-color-teal-6)', borderWidth: 2 } : {}) } }} data-autofocus={!touch} />
         <SimpleGrid cols={4} spacing={6} mt="xs">
           <Button variant="light" onClick={() => setTendered(willCash.toFixed(2))}>Exact</Button>
           {quickCash(willCash).map(n => <Button key={n} variant="light" onClick={() => setTendered(String(n))}>{money(n)}</Button>)}
         </SimpleGrid>
+        {touch && <div style={{ marginTop: 8 }}><NumPad size={42} value={padFor === 'amount' ? amount : tendered} onChange={padFor === 'amount' ? setAmount : setTendered} /></div>}
         <Group justify="space-between" mt="md" p="md" className={change < 0 ? 'pos-change short' : 'pos-change'}>
           <Text fw={600}>{change < 0 ? 'Still short' : 'Change to give'}</Text><Text fw={800} size="28px">{money(Math.abs(change))}</Text>
         </Group>
       </>}
-      <Button fullWidth size="xl" mt="lg" color="teal" loading={busy} disabled={(willCash > 0 && change < 0) || (remaining - pending > 0.001)} onClick={finish}>Complete bill</Button>
+      <Button fullWidth size="xl" mt={touch ? "sm" : "lg"} color="teal" loading={busy} disabled={(willCash > 0 && change < 0) || (remaining - pending > 0.001)} onClick={finish}>Complete bill</Button>
     </Modal>
   )
 }

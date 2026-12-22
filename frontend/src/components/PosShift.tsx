@@ -1,5 +1,8 @@
 import { useState } from 'react'
-import { Alert, Button, Checkbox, Group, Modal, NumberInput, SegmentedControl, SimpleGrid, Table, Text, TextInput, Textarea } from '@mantine/core'
+import { ActionIcon, Alert, Button, Checkbox, Group, Modal, NumberInput, SegmentedControl, SimpleGrid, Table, Text, TextInput, Textarea } from '@mantine/core'
+import { IconMinus, IconPlus } from '@tabler/icons-react'
+import NumPad from './NumPad'
+import { useTouchMode } from './touch'
 import { api, ok } from '../api'
 import { useApp } from '../app-context'
 
@@ -10,6 +13,7 @@ const DENOMS = [100, 50, 25, 20, 10, 5, 1, 0.5, 0.2, 0.1, 0.05, 0.01]
 /** Opening Balance: the float counted into the drawer when the counter opens (SQL-POS "Open Counter"). */
 export function OpenCounter({ opened, defaultFloat, onClose, onOpened }: { opened: boolean; defaultFloat: number; onClose: () => void; onOpened: (s: any) => void }) {
   const [float, setFloat] = useState<number>(defaultFloat); const [save, setSave] = useState(false); const [busy, setBusy] = useState(false)
+  const [touch] = useTouchMode(); const [typed, setTyped] = useState('')
   const now = new Date()
   const open = async () => {
     setBusy(true)
@@ -19,11 +23,13 @@ export function OpenCounter({ opened, defaultFloat, onClose, onOpened }: { opene
     <Modal opened={opened} onClose={onClose} centered size="sm" title={<Text fw={700}>Opening balance</Text>}>
       <Text ta="center" fw={800} size="xl" c="var(--mantine-color-blue-text)">{now.toLocaleDateString('en-GB')}</Text>
       <Text ta="center" fw={700} c="var(--mantine-color-blue-text)" mb="md">{now.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })} ({now.toLocaleDateString('en-GB', { weekday: 'long' })})</Text>
-      <NumberInput size="xl" label="Opening balance (cash in the drawer)" min={0} decimalScale={2} thousandSeparator value={float} onChange={v => setFloat(Number(v) || 0)}
-        styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />
-      <SimpleGrid cols={4} spacing={6} mt="sm">{[0, 50, 100, 200].map(n => <Button key={n} variant={float === n ? 'filled' : 'light'} onClick={() => setFloat(n)}>{n}</Button>)}</SimpleGrid>
+      {touch ? <><Text size="sm" fw={500}>Opening balance (cash in the drawer)</Text><Text className="pos-pad-display">{typed || float.toFixed(2)}</Text></>
+        : <NumberInput size="xl" label="Opening balance (cash in the drawer)" min={0} decimalScale={2} thousandSeparator value={float} onChange={v => setFloat(Number(v) || 0)}
+        styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />}
+      <SimpleGrid cols={4} spacing={6} mt="sm">{[0, 50, 100, 200].map(n => <Button key={n} h={touch ? 52 : undefined} variant={float === n && !typed ? 'filled' : 'light'} onClick={() => { setFloat(n); setTyped('') }}>{n}</Button>)}</SimpleGrid>
+      {touch && <div style={{ marginTop: 8 }}><NumPad size={52} value={typed} onChange={v => { setTyped(v); setFloat(Number(v) || 0) }} /></div>}
       <Checkbox mt="md" label="Save as default value" checked={save} onChange={e => setSave(e.currentTarget.checked)} />
-      <Group grow mt="lg"><Button variant="default" onClick={onClose}>Cancel</Button><Button color="teal" size="md" loading={busy} onClick={open}>Open counter</Button></Group>
+      <Group grow mt="lg"><Button variant="default" h={touch ? 56 : undefined} onClick={onClose}>Cancel</Button><Button color="teal" size="md" h={touch ? 56 : undefined} loading={busy} onClick={open}>Open counter</Button></Group>
     </Modal>
   )
 }
@@ -32,14 +38,19 @@ export function OpenCounter({ opened, defaultFloat, onClose, onOpened }: { opene
 export function CashMove({ kind, onClose, onDone }: { kind: 'in' | 'out' | null; onClose: () => void; onDone: (s: any) => void }) {
   const { money } = useApp()
   const [amount, setAmount] = useState<number>(0); const [reason, setReason] = useState(''); const [target, setTarget] = useState('bank'); const [busy, setBusy] = useState(false)
+  const [touch] = useTouchMode(); const [typed, setTyped] = useState('')
+  const reasons = kind === 'in' ? ['Small change from the office', 'Float top-up'] : target === 'bank' ? ['Bank-in', 'Safe drop'] : ['Ice / drinks', 'Cleaning supplies', 'Transport']
   const save = async () => {
     setBusy(true)
-    try { const r = await api('/pos/cash', { body: { kind, amount, reason, target } }); ok(`Cash ${kind} ${money(amount)} recorded`); onDone(r.shift); setAmount(0); setReason(''); onClose() } finally { setBusy(false) }
+    try { const r = await api('/pos/cash', { body: { kind, amount, reason, target } }); ok(`Cash ${kind} ${money(amount)} recorded`); onDone(r.shift); setAmount(0); setTyped(''); setReason(''); onClose() } finally { setBusy(false) }
   }
   return (
     <Modal opened={!!kind} onClose={onClose} centered size="sm" title={<Text fw={700}>{kind === 'in' ? 'Cash In (put money into the drawer)' : 'Cash Out (take money from the drawer)'}</Text>}>
-      <NumberInput size="xl" label="Amount" min={0} decimalScale={2} value={amount} onChange={v => setAmount(Number(v) || 0)} styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />
+      {touch ? <><Text size="sm" fw={500}>Amount</Text><Text className="pos-pad-display">{typed || '0.00'}</Text>
+          <NumPad size={52} value={typed} onChange={v => { setTyped(v); setAmount(Number(v) || 0) }} /></>
+        : <NumberInput size="xl" label="Amount" min={0} decimalScale={2} value={amount} onChange={v => setAmount(Number(v) || 0)} styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />}
       {kind === 'out' && <SegmentedControl fullWidth mt="sm" value={target} onChange={setTarget} data={[{ label: 'Deposit to bank', value: 'bank' }, { label: 'Petty expense', value: 'expense' }]} />}
+      {touch && <Group gap={6} mt="sm">{reasons.map(r => <Button key={r} size="sm" radius="xl" variant={reason === r ? 'filled' : 'default'} onClick={() => setReason(r)}>{r}</Button>)}</Group>}
       <TextInput mt="sm" label="Reason" placeholder={kind === 'in' ? 'e.g. more small change from the office' : 'e.g. bought ice / bank-in'} value={reason} onChange={e => setReason(e.currentTarget.value)} />
       <Group grow mt="lg"><Button variant="default" onClick={onClose}>Cancel</Button><Button loading={busy} disabled={!amount || !reason.trim()} onClick={save}>Record cash {kind}</Button></Group>
     </Modal>
@@ -50,7 +61,9 @@ export function CashMove({ kind, onClose, onDone }: { kind: 'in' | 'out' | null;
 export function CloseCounter({ opened, shift, onClose, onClosed }: { opened: boolean; shift: any; onClose: () => void; onClosed: (z: any) => void }) {
   const { money } = useApp()
   const [counts, setCounts] = useState<Record<string, number>>({}); const [note, setNote] = useState(''); const [busy, setBusy] = useState(false)
+  const [touch] = useTouchMode()
   if (!shift) return null
+  const bump = (d: number, by: number) => setCounts(c => ({ ...c, [d]: Math.max(0, (c[d] || 0) + by) }))
   const counted = r2(DENOMS.reduce((s, d) => s + d * (counts[d] || 0), 0))
   const diff = r2(counted - Number(shift.expected_cash))
   const close = async () => {
@@ -59,7 +72,7 @@ export function CloseCounter({ opened, shift, onClose, onClosed }: { opened: boo
   }
   return (
     <Modal opened={opened} onClose={onClose} size="xl" centered title={<Text fw={700}>Close counter {shift.shift_no}</Text>}>
-      <SimpleGrid cols={{ base: 1, sm: 2 }} spacing="lg">
+      <SimpleGrid cols={touch ? 1 : { base: 1, sm: 2 }} spacing={touch ? 'sm' : 'lg'}>
         <div>
           <Text fw={600} mb={4}>Counter summary</Text>
           <Table fz="sm" verticalSpacing={3}><Table.Tbody>
@@ -77,10 +90,19 @@ export function CloseCounter({ opened, shift, onClose, onClosed }: { opened: boo
         </div>
         <div>
           <Text fw={600} mb={4}>Count the drawer</Text>
-          <SimpleGrid cols={2} spacing={6} verticalSpacing={6}>
+          {touch ? <SimpleGrid cols={{ base: 2, sm: 3 }} spacing={6} verticalSpacing={6}>
+            {DENOMS.map(d => <Group key={d} gap={4} wrap="nowrap" className="pos-denom">
+              <Text size="sm" fw={600} w={44}>{d >= 1 ? `$${d}` : `${Math.round(d * 100)}¢`}</Text>
+              <ActionIcon size={44} variant="light" onClick={() => bump(d, -1)} aria-label={`One less ${d}`}><IconMinus size={18} /></ActionIcon>
+              <Text fw={800} w={32} ta="center">{counts[d] || 0}</Text>
+              <ActionIcon size={44} variant="light" onClick={() => bump(d, 1)} aria-label={`One more ${d}`}><IconPlus size={18} /></ActionIcon>
+              <Button size="xs" h={44} px={6} variant="subtle" onClick={() => bump(d, 10)}>+10</Button>
+            </Group>)}
+          </SimpleGrid>
+          : <SimpleGrid cols={2} spacing={6} verticalSpacing={6}>
             {DENOMS.map(d => <NumberInput key={d} size="xs" min={0} allowDecimal={false} label={d >= 1 ? `$${d} notes` : `${Math.round(d * 100)}¢ coins`}
               value={counts[d] || ''} onChange={v => setCounts({ ...counts, [d]: Number(v) || 0 })} />)}
-          </SimpleGrid>
+          </SimpleGrid>}
         </div>
       </SimpleGrid>
       <Group justify="space-between" mt="lg" p="md" className={diff === 0 ? 'pos-change' : 'pos-change short'}>
