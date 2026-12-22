@@ -346,17 +346,124 @@ def save_item(b: ItemIn, c: Ctx = Depends(company)):
 
 
 @app.get('/api/accounts')
-def accounts(c: Ctx = Depends(company)):
-    """Account list for pickers. Till and field roles don't use it at all; balances (bank, sales, profit) only for
-    roles that do the accounting."""
+def accounts(all: bool = False, c: Ctx = Depends(company)):
+    """Account list for pickers (active accounts only). Till and field roles don't use it at all; balances (bank, sales,
+    profit) only for roles that do the accounting. all=1 (accounting roles): inactive accounts too, with what may be done."""
     if c.role in ('cashier', 'field_sales'): raise HTTPException(403, "You don't have permission for this.")
+    if all: c.need('accounting')
     with tx() as cur:
-        rows = all_(cur, """SELECT a.id, a.code, a.name, a.type, a.special, a.parent_id,
+        rows = all_(cur, f"""SELECT a.id, a.code, a.name, a.type, a.special, a.parent_id, a.active,
                     (SELECT coalesce(sum(debit-credit),0) FROM gl_entry g WHERE g.account_id=a.id) balance
-                    FROM account a WHERE a.company_id=%s AND coalesce(a.special,'') NOT IN ('CUSTOMER','SUPPLIER') ORDER BY a.code""", c.cid)
+                    FROM account a WHERE a.company_id=%s AND coalesce(a.special,'') NOT IN ('CUSTOMER','SUPPLIER')
+                    {'' if all else 'AND a.active'} ORDER BY a.code""", c.cid)
+        if all:
+            for r in rows:
+                r['system'] = _is_system(cur, c.cid, r)
+                r['used'] = _account_used(cur, r['id'])
     if not c.can('accounting'):
         for r in rows: r.pop('balance', None)
     return rows
+
+
+# ---------------- chart of accounts: create, edit, deactivate, delete ----------------
+ACCOUNT_TYPES = ('asset', 'liability', 'equity', 'income', 'cogs', 'expense')
+SYSTEM_SPECIALS = ('CASH', 'BANK', 'AR_CONTROL', 'AP_CONTROL', 'STOCK', 'GRNI', 'RETAINED', 'OB_SUSPENSE', 'SALES', 'SALES_RETURN',
+                   'COGS', 'PURCHASES', 'STOCK_ADJ', 'DUE_SISTER')
+
+
+def _is_system(cur, cid, a):
+    """The account the posting rules use for a role (the first one with that role). Extra bank or cash accounts are ordinary."""
+    if a.get('special') not in SYSTEM_SPECIALS: return False
+    first = one(cur, "SELECT min(id) m FROM account WHERE company_id=%s AND special=%s", cid, a['special'])['m']
+    return first == a['id']
+
+
+def _account_used(cur, aid):
+    """Why an account can't be deleted (empty list = never used)."""
+    checks = [("ledger entries", "SELECT count(*) n FROM gl_entry WHERE account_id=%s"),
+              ("document lines", "SELECT count(*) n FROM document_line WHERE account_id=%s"),
+              ("documents (bank / transfer account)", "SELECT count(*) n FROM document WHERE bank_account_id=%s OR to_account_id=%s"),
+              ("till payment types", "SELECT count(*) n FROM pos_paytype WHERE account_id=%s"),
+              ("sub-accounts", "SELECT count(*) n FROM account WHERE parent_id=%s")]
+    out = []
+    for name, sql in checks:
+        n = one(cur, sql, *([aid] * sql.count('%s')))['n']
+        if n: out.append(f'{n} {name}')
+    return out
+
+
+class AccountIn(BaseModel):
+    code: str
+    name: str
+    type: str
+    bank_or_cash: Optional[str] = None      # 'bank' / 'cash': appears in the payment and till screens
+    active: bool = True
+
+
+def _check_account(b: AccountIn):
+    code = b.code.strip().upper()
+    if not re.fullmatch(r'[A-Z0-9][A-Z0-9._-]{0,19}', code): raise Rule('Account code: up to 20 letters, digits, dots or dashes, no spaces.')
+    if not b.name.strip(): raise Rule('Give the account a name.')
+    if b.type not in ACCOUNT_TYPES: raise Rule('Choose the account type.')
+    if b.bank_or_cash not in (None, '', 'bank', 'cash'): raise Rule('Bank or cash must be "bank", "cash" or empty.')
+    if b.bank_or_cash and b.type != 'asset': raise Rule('A bank or cash account must be an asset.')
+    return code
+
+
+@app.post('/api/accounts')
+def create_account(b: AccountIn, c: Ctx = Depends(company)):
+    c.need('accounting')
+    code = _check_account(b)
+    with tx() as cur:
+        if one(cur, "SELECT 1 FROM account WHERE company_id=%s AND upper(code)=%s", c.cid, code): raise Rule(f'Account code {code} is already used.')
+        aid = one(cur, "INSERT INTO account(company_id,code,name,type,special,active) VALUES (%s,%s,%s,%s,%s,true) RETURNING id",
+                  c.cid, code, b.name.strip(), b.type, (b.bank_or_cash or '').upper() or None)['id']
+        engine.audit(cur, c.cid, c.user['id'], 'account', aid, 'create', {'code': code, 'name': b.name.strip(), 'type': b.type, 'bank_or_cash': b.bank_or_cash})
+    return {'id': aid}
+
+
+@app.put('/api/accounts/{aid}')
+def edit_account(aid: int, b: AccountIn, c: Ctx = Depends(company)):
+    c.need('accounting')
+    code = _check_account(b)
+    with tx() as cur:
+        a = one(cur, "SELECT * FROM account WHERE id=%s AND company_id=%s", aid, c.cid)
+        if not a or a['special'] in ('CUSTOMER', 'SUPPLIER'): raise HTTPException(404, 'Account not found. Customer and supplier accounts are changed from the customer or supplier.')
+        system = _is_system(cur, c.cid, a)
+        if one(cur, "SELECT 1 FROM account WHERE company_id=%s AND upper(code)=%s AND id<>%s", c.cid, code, aid): raise Rule(f'Account code {code} is already used.')
+        has_entries = one(cur, "SELECT 1 FROM gl_entry WHERE account_id=%s LIMIT 1", aid)
+        if b.type != a['type'] and (system or has_entries):
+            raise Rule('The type of this account can\'t change: ' + ('the posting rules use it.' if system else 'it already has ledger entries (that would move past amounts between the profit and loss and the balance sheet). Create a new account and move the balance with a journal.'))
+        special = a['special']
+        wanted = (b.bank_or_cash or '').upper() or None
+        if special in ('BANK', 'CASH') or special is None:
+            if system and wanted != special: raise Rule(f'This is the main {special.lower()} account the posting rules use; it stays a {special.lower()} account.')
+            special = wanted if not system else special
+        elif wanted: raise Rule('A system account can\'t become a bank or cash account.')
+        if not b.active and a['active']:
+            if system: raise Rule('This account is used by the posting rules and can\'t be switched off.')
+            bal = one(cur, "SELECT coalesce(sum(debit-credit),0) s FROM gl_entry WHERE account_id=%s", aid)['s']
+            if D(bal) != 0: raise Rule(f'Bring the balance to zero first (it is {D(bal):,.2f}); an account with money in it can\'t be hidden.')
+            if one(cur, "SELECT 1 FROM pos_paytype WHERE account_id=%s AND active", aid): raise Rule('A till payment type still pays into this account.')
+        cur.execute("UPDATE account SET code=%s, name=%s, type=%s, special=%s, active=%s WHERE id=%s",
+                    (code, b.name.strip(), b.type, special, b.active, aid))
+        changes = {k: [a[k], v] for k, v in (('code', code), ('name', b.name.strip()), ('type', b.type), ('special', special), ('active', b.active)) if a[k] != v}
+        if changes: engine.audit(cur, c.cid, c.user['id'], 'account', aid, 'edit', changes)
+    return {'ok': True}
+
+
+@app.delete('/api/accounts/{aid}')
+def delete_account(aid: int, c: Ctx = Depends(company)):
+    c.need('accounting')
+    with tx() as cur:
+        a = one(cur, "SELECT * FROM account WHERE id=%s AND company_id=%s", aid, c.cid)
+        if not a or a['special'] in ('CUSTOMER', 'SUPPLIER'): raise HTTPException(404, 'Account not found.')
+        if _is_system(cur, c.cid, a): raise Rule('This account is used by the posting rules and can\'t be deleted.')
+        used = _account_used(cur, aid)
+        if used: raise Rule(f'This account has been used ({", ".join(used)}), so it is kept for the records. Switch it off instead (its balance must be zero).')
+        cur.execute("DELETE FROM account WHERE id=%s", (aid,))
+        engine.audit(cur, c.cid, c.user['id'], 'account', aid, 'delete', {'code': a['code'], 'name': a['name']})
+    return {'ok': True}
 
 
 @app.get('/api/accounts/{acc_id}/ledger')
@@ -405,14 +512,17 @@ def _validate(cur, cid, b):
     t = b.doc_type
     if t not in DOC_PERM or t == 'OB': raise Rule(f'Unknown document type {t}.')
     owned = lambda table, i: i is None or one(cur, f"SELECT 1 FROM {table} WHERE id=%s AND company_id=%s", i, cid)
+    off = lambda i: i is not None and one(cur, "SELECT 1 FROM account WHERE id=%s AND NOT active", i)
     if not owned('customer', b.customer_id): raise Rule('That customer belongs to another company.')
     if not owned('supplier', b.supplier_id): raise Rule('That supplier belongs to another company.')
     for a in (b.bank_account_id, b.to_account_id):
         if not owned('account', a): raise Rule('That account belongs to another company.')
+        if off(a): raise Rule('That account is switched off. Switch it back on in the chart of accounts, or choose another.')
     if t == 'TR' and b.bank_account_id and b.bank_account_id == b.to_account_id: raise Rule('Choose two different accounts.')
     if t in ('OR', 'PV', 'TR') and b.post and D(b.total) <= 0: raise Rule('Enter an amount greater than zero.')
     for i, l in enumerate(b.lines, 1):
         if not owned('item', l.item_id) or not owned('account', l.account_id): raise Rule(f'Line {i}: item or account belongs to another company.')
+        if off(l.account_id): raise Rule(f'Line {i}: that account is switched off.')
         if D(l.unit_price) < 0 or D(l.discount) < 0 or D(l.debit) < 0 or D(l.credit) < 0: raise Rule(f'Line {i}: amounts cannot be negative.')
         if D(l.uom_rate) <= 0: raise Rule(f'Line {i}: unit conversion must be greater than zero.')
         if t == 'AJ':

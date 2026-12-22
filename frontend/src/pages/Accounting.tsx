@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Alert, Badge, Button, Checkbox, FileInput, Grid, Group, NumberInput, Paper, Table, Text, TextInput, Title, Stack, Select, Modal } from '@mantine/core'
+import { ActionIcon, Alert, Badge, Button, Checkbox, FileInput, Grid, Group, NumberInput, Paper, Switch, Table, Text, TextInput, Title, Stack, Select, Modal } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 const notifyErr = (message: string) => notifications.show({ color: 'red', title: 'Not done', message })
 import { DateInput } from '@mantine/dates'
-import { IconBuildingPlus, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconBuildingPlus, IconChevronRight, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { api, ok, session } from '../api'
 import { codeFirstFilter } from '../components/Pickers'
 import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
@@ -12,36 +12,100 @@ import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
 const TYPE_NAMES: Record<string, string> = { asset: 'Assets', liability: 'Liabilities', equity: 'Equity', income: 'Income', cogs: 'Cost of sales', expense: 'Expenses' }
 const iso = (d: Date | null) => d ? new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : null
 
+const TYPE_OPTIONS = Object.entries(TYPE_NAMES).map(([value, label]) => ({ value, label }))
+const blankAccount = { id: 0, code: '', name: '', type: 'expense', bank_or_cash: '', active: true }
+
 export function Accounts() {
-  const nav = useNavigate(); const { money, companyId } = useApp(); const [rows, setRows] = useState<any[]>([]); const [q, setQ] = useState('')
-  useEffect(() => { if (companyId !== 'ALL') api('/accounts').then(setRows) }, [companyId])
+  const nav = useNavigate(); const { money, companyId, can } = useApp()
+  const [rows, setRows] = useState<any[]>([]); const [q, setQ] = useState(''); const [showOff, setShowOff] = useState(false)
+  const [edit, setEdit] = useState<any>(null); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
+  const manage = can('accounting')
+  const load = () => api(manage ? '/accounts?all=1' : '/accounts').then(setRows)
+  useEffect(() => { if (companyId !== 'ALL') load() }, [companyId])
   if (companyId === 'ALL') return <Alert>Choose one company at the top first.</Alert>
-  const shown = rows.filter(r => !q || (r.code + r.name).toLowerCase().includes(q.toLowerCase()))
+  const shown = rows.filter(r => (showOff || r.active !== false) && (!q || (r.code + r.name).toLowerCase().includes(q.toLowerCase())))
+  const open = (r?: any) => {
+    setErr('')
+    setEdit(r ? { ...r, bank_or_cash: r.special === 'BANK' ? 'bank' : r.special === 'CASH' ? 'cash' : '' } : { ...blankAccount })
+  }
+  const save = async () => {
+    setBusy(true); setErr('')
+    const body = { code: edit.code, name: edit.name, type: edit.type, bank_or_cash: edit.bank_or_cash || null, active: edit.active }
+    try {
+      if (edit.id) await api(`/accounts/${edit.id}`, { method: 'PUT', body, quiet: true }); else await api('/accounts', { body, quiet: true })
+      ok(edit.id ? 'Account saved' : `Account ${edit.code.toUpperCase()} created`); setEdit(null); load()
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  const del = async () => {
+    if (!window.confirm(`Delete account ${edit.code} ${edit.name}? This can't be undone.`)) return
+    setBusy(true); setErr('')
+    try { await api(`/accounts/${edit.id}`, { method: 'DELETE', quiet: true }); ok('Account deleted'); setEdit(null); load() } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
+  }
+  const locked = edit && edit.id && (edit.system || (edit.used || []).some((u: string) => u.includes('ledger entries')))
+  const isBankSpecial = (r: any) => r.special === 'BANK' || r.special === 'CASH'
   return (
     <>
-      <Title order={2} mb={4}>Chart of accounts</Title>
-      <Text c="dimmed" mb="md">Each customer and supplier also has its own account under Trade Debtors / Trade Creditors, as in SQL Account.</Text>
-      <TextInput placeholder="Filter accounts" value={q} onChange={e => setQ(e.currentTarget.value)} w={300} mb="sm" />
+      <Group justify="space-between" align="flex-end" mb="md">
+        <div><Title order={2} mb={4}>Chart of accounts</Title>
+          <Text c="dimmed" size="sm">Each customer and supplier also has its own account under Trade Debtors / Trade Creditors, as in SQL Account.{manage ? ' Click an account to edit it; the arrow opens its ledger.' : ''}</Text></div>
+        {manage && <Button leftSection={<IconPlus size={16} />} onClick={() => open()}>New account</Button>}
+      </Group>
+      <Group mb="sm" gap="lg">
+        <TextInput placeholder="Filter accounts" value={q} onChange={e => setQ(e.currentTarget.value)} w={300} />
+        {manage && <Switch label="Show switched-off accounts" checked={showOff} onChange={e => setShowOff(e.currentTarget.checked)} />}
+      </Group>
       {Object.keys(TYPE_NAMES).map(t => {
         const list = shown.filter(r => r.type === t); if (!list.length) return null
         const sign = ['asset', 'cogs', 'expense'].includes(t) ? 1 : -1
         return (
           <Paper key={t} withBorder radius="md" p="md" mb="md">
-            <Group justify="space-between" mb="xs"><Text fw={700}>{TYPE_NAMES[t]}</Text><Text fw={700}>{money(sign * list.reduce((s, r) => s + Number(r.balance), 0))}</Text></Group>
+            <Group justify="space-between" mb="xs"><Text fw={700}>{TYPE_NAMES[t]}</Text>{manage && <Text fw={700}>{money(sign * list.reduce((s, r) => s + Number(r.balance || 0), 0))}</Text>}</Group>
             <Table highlightOnHover verticalSpacing={4} fz="sm"><Table.Tbody>
-              {list.map(r => <Table.Tr key={r.id} className="clickable" onClick={() => nav('/accounts/' + r.id)}>
-                <Table.Td w={140} fw={600}>{r.code}</Table.Td><Table.Td>{r.name} {r.special && <Badge size="xs" variant="light" ml={6}>{r.special.replace('_', ' ').toLowerCase()}</Badge>}</Table.Td>
-                <Table.Td className="num">{money(sign * Number(r.balance))}</Table.Td></Table.Tr>)}
+              {list.map(r => <Table.Tr key={r.id} className="clickable" style={{ opacity: r.active === false ? 0.5 : 1 }} onClick={() => manage ? open(r) : nav('/accounts/' + r.id)}>
+                <Table.Td w={140} fw={600}>{r.code}</Table.Td>
+                <Table.Td>{r.name}
+                  {r.system && <Badge size="xs" variant="light" ml={6}>{r.special.replace('_', ' ').toLowerCase()}</Badge>}
+                  {!r.system && isBankSpecial(r) && <Badge size="xs" variant="light" color="teal" ml={6}>{r.special.toLowerCase()}</Badge>}
+                  {r.active === false && <Badge size="xs" variant="light" color="gray" ml={6}>switched off</Badge>}</Table.Td>
+                {manage && <Table.Td className="num">{money(sign * Number(r.balance))}</Table.Td>}
+                {manage && <Table.Td w={40}><ActionIcon variant="subtle" aria-label={`Open ledger for ${r.code}`} onClick={e => { e.stopPropagation(); nav('/accounts/' + r.id) }}><IconChevronRight size={16} /></ActionIcon></Table.Td>}
+              </Table.Tr>)}
             </Table.Tbody></Table>
           </Paper>)
       })}
+
+      <Modal opened={!!edit} onClose={() => setEdit(null)} title={edit?.id ? `Account ${edit.code}` : 'New account'}>
+        {edit && <Stack>
+          {edit.system && <Alert color="blue" variant="light" p="xs">The posting rules use this account ({edit.special.replace('_', ' ').toLowerCase()}). You can rename it, but not change its type, switch it off or delete it.</Alert>}
+          <Group grow>
+            <TextInput label="Code" required value={edit.code} onChange={e => setEdit({ ...edit, code: e.currentTarget.value })} data-autofocus={!edit.id} />
+            <Select label="Type" data={TYPE_OPTIONS} value={edit.type} allowDeselect={false} disabled={!!locked}
+              onChange={v => setEdit({ ...edit, type: v, bank_or_cash: v === 'asset' ? edit.bank_or_cash : '' })}
+              description={locked && !edit.system ? 'Has ledger entries: type is fixed' : undefined} />
+          </Group>
+          <TextInput label="Name" required value={edit.name} onChange={e => setEdit({ ...edit, name: e.currentTarget.value })} data-autofocus={!!edit.id} />
+          {edit.type === 'asset' && !(edit.system && !isBankSpecial(edit)) && <Select label="Bank or cash account?" disabled={edit.system}
+            data={[{ value: '', label: 'No' }, { value: 'bank', label: 'Bank account (receipts, payments, transfers)' }, { value: 'cash', label: 'Cash account (cash sales, petty cash)' }]}
+            value={edit.bank_or_cash || ''} allowDeselect={false} onChange={v => setEdit({ ...edit, bank_or_cash: v || '' })} />}
+          {!!edit.id && !edit.system && <Switch label="Account in use" checked={edit.active} onChange={e => setEdit({ ...edit, active: e.currentTarget.checked })}
+            description="Switch off an account you no longer use: it disappears from the pickers and keeps its history. Its balance must be zero." />}
+          {!!edit.id && <Text size="xs" c="dimmed">Balance {money(Number(edit.balance))}{edit.used?.length ? ` · used in ${edit.used.join(', ')}` : ' · never used'}</Text>}
+          {err && <Alert color="red" variant="light" p="xs">{err}</Alert>}
+          <Group justify="space-between">
+            {!!edit.id && !edit.system && !edit.used?.length ? <Button variant="subtle" color="red" leftSection={<IconTrash size={16} />} onClick={del} loading={busy}>Delete</Button> : <span />}
+            <Group><Button variant="default" onClick={() => setEdit(null)}>Cancel</Button>
+              {!!edit.id && <Button variant="light" onClick={() => nav('/accounts/' + edit.id)}>Ledger</Button>}
+              <Button onClick={save} loading={busy}>{edit.id ? 'Save' : 'Create account'}</Button></Group>
+          </Group>
+        </Stack>}
+      </Modal>
     </>
   )
 }
 
 export function Ledger() {
   const { id } = useParams(); const nav = useNavigate(); const { money } = useApp(); const [rows, setRows] = useState<any[]>([]); const [acc, setAcc] = useState<any>(null)
-  useEffect(() => { api(`/accounts/${id}/ledger`).then(setRows); api('/accounts').then((a: any[]) => setAcc(a.find(x => String(x.id) === id))) }, [id])
+  useEffect(() => { api(`/accounts/${id}/ledger`).then(setRows); api('/accounts?all=1').then((a: any[]) => setAcc(a.find(x => String(x.id) === id))) }, [id])
   return (
     <>
       <Title order={2} mb="md">{acc ? `${acc.code} · ${acc.name}` : 'Ledger'}</Title>

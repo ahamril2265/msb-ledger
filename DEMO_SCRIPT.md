@@ -116,6 +116,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 ## 8. Running it as a real business (1.5 min)
 
 - **Users & logins:** *New login* creates a cashier with a role and password, and shows which page they sign in at. Switching a login off signs that person out at their next click.
+- **Chart of accounts:** *New account* (for example 1030 Bank - Baiduri, marked as a bank account, so it appears in the payment screens). Open an account to rename, recode, switch off (at a zero balance) or delete it (if never used). The main bank account explains that the posting rules use it, so it can only be renamed.
 - **Settings:** company details and defaults are editable; *Period lock* closes a month.
 - **Backup & reset:** one file with everything; restore it, or reset to the start screen.
 - **Delete this company:** you type the company's name to confirm.
