@@ -84,6 +84,7 @@ try:
     check('change own password needs the current one', c.put('/api/me/password', headers=hb, json={'current': 'wrong', 'new': 'Books-new-1'}).status_code == 400)
     check('change own password', c.put('/api/me/password', headers=hb, json={'current': 'demo123', 'new': 'Books-new-1'}).status_code == 200
           and c.post('/api/login', json={'username': 'books', 'password': 'Books-new-1'}).status_code == 200)
+    hb = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'books', 'password': 'Books-new-1'}).json()['token']}   # old session ended by the change
     # ---- backup, restore, reset ----
     hc = {**H, 'X-Company': str(me['companies'][0]['id'])}
     cust = c.post('/api/customers', headers=hc, json={'code': 'C1', 'name': 'Backup Customer'}).json()['id']
@@ -165,6 +166,55 @@ try:
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     r = c.post('/api/setup/first', json={**body, 'staff_logins': False})
     check('without sample staff only the owner login exists', r.status_code == 200 and c.post('/api/login', json={'username': 'books', 'password': 'demo123'}).status_code == 401, r.text)
+    # ---- security fixes ----
+    H = {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': 'boss', 'password': 'Str0ng-pass'}).json()['token']}
+    cid0 = str(c.get('/api/me', headers=H).json()['companies'][0]['id'])
+    for u, role in (('cash2', 'cashier'), ('field2', 'field_sales'), ('count2', 'sales'), ('book2', 'bookkeeper')):
+        c.post('/api/users', headers=H, json={'username': u, 'full_name': u, 'role': role, 'password': 'Staff-pass-1'})
+    tk = lambda u, pw='Staff-pass-1': c.post('/api/login', json={'username': u, 'password': pw}).json().get('token')
+    hh = lambda t: {'Authorization': 'Bearer ' + t, 'X-Company': cid0}
+    check('cashier cannot read the chart of accounts', c.get('/api/accounts', headers=hh(tk('cash2'))).status_code == 403)
+    check('field salesperson cannot read the chart of accounts', c.get('/api/accounts', headers=hh(tk('field2'))).status_code == 403)
+    a_cnt = c.get('/api/accounts', headers=hh(tk('count2'))).json(); a_bk = c.get('/api/accounts', headers=hh(tk('book2'))).json()
+    check('counter sales gets account names but no balances', len(a_cnt) > 0 and all('balance' not in a for a in a_cnt))
+    check('bookkeeper still sees balances', all('balance' in a for a in a_bk))
+    # failed sign-in limit
+    codes = [c.post('/api/login', json={'username': 'count2', 'password': f'guess-{i}'}).status_code for i in range(5)]
+    r = c.post('/api/login', json={'username': 'count2', 'password': 'Staff-pass-1'})
+    check('5 wrong passwords lock that login, even against the right one', codes == [401] * 5 and r.status_code == 429 and 'minute' in r.json()['detail'], (codes, r.text))
+    check('other logins are not affected', c.post('/api/login', json={'username': 'book2', 'password': 'Staff-pass-1'}).status_code == 200)
+    with tx() as cur: cur.execute("UPDATE login_attempt SET at = at - interval '16 minutes' WHERE username='count2'")
+    check('the lock lifts after 15 minutes', c.post('/api/login', json={'username': 'count2', 'password': 'Staff-pass-1'}).status_code == 200)
+    for i in range(3): c.post('/api/login', json={'username': 'count2', 'password': f'again-{i}'})
+    check('a successful sign-in resets the count (3 new misses do not lock)', c.post('/api/login', json={'username': 'count2', 'password': 'Staff-pass-1'}).status_code == 200)
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+    for i in range(30): c.post('/api/login', json={'username': f'nobody{i}', 'password': 'x'})
+    check('30 misses from one address block that address for every login', c.post('/api/login', json={'username': 'book2', 'password': 'Staff-pass-1'}).status_code == 429)
+    check('owner sign-in on the start screen is limited too', c.post('/api/start/create', json={'name': 'Z Co', 'owner_username': 'boss', 'owner_password': 'Str0ng-pass'}).status_code == 429)
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+    # sessions end when a password changes
+    t1, t2 = tk('book2'), tk('book2')
+    r = c.put('/api/me/password', headers=hh(t1), json={'current': 'Staff-pass-1', 'new': 'Book2-newpass'})
+    check('changing my password keeps this session (new token)', r.status_code == 200 and c.get('/api/me', headers=hh(r.json()['token'])).status_code == 200, r.text)
+    check('...and ends my other session', c.get('/api/me', headers=hh(t2)).status_code == 401)
+    check('...and the old token of this session too', c.get('/api/me', headers=hh(t1)).status_code == 401)
+    tc = tk('cash2'); uid = next(u['id'] for u in c.get('/api/users', headers=H).json()['users'] if u['username'] == 'cash2')
+    c.put(f'/api/users/{uid}', headers=H, json={'full_name': 'cash2', 'role': 'cashier', 'active': True, 'password': 'Reset-by-owner1'})
+    check('owner resetting a password signs that person out', c.get('/api/me', headers=hh(tc)).status_code == 401)
+    tc = tk('cash2', 'Reset-by-owner1')
+    c.put(f'/api/users/{uid}', headers=H, json={'full_name': 'cash2', 'role': 'sales', 'active': True})
+    check('changing someone\'s role signs them out', c.get('/api/me', headers=hh(tc)).status_code == 401)
+    me_id = c.get('/api/me', headers=H).json()['user']['id']
+    check("owner can't reset their own password from the logins list", c.put(f'/api/users/{me_id}', headers=H, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': True, 'password': 'Another-pass1'}).status_code == 400)
+    check('wrong current password is counted against the limit too', all(c.put('/api/me/password', headers=H, json={'current': f'no{i}', 'new': 'Whatever-123'}).status_code == 400 for i in range(5))
+          and c.put('/api/me/password', headers=H, json={'current': 'Str0ng-pass', 'new': 'Whatever-123'}).status_code == 429)
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+    # headers
+    for path in ('/admin', '/api/setup/status'):
+        hd = c.get(path).headers
+        check(f'protection headers on {path}', "frame-ancestors 'none'" in hd.get('content-security-policy', '') and hd.get('x-frame-options') == 'DENY'
+              and hd.get('x-content-type-options') == 'nosniff' and hd.get('referrer-policy'), dict(hd))
+    check('API answers are never cached', c.get('/api/setup/status').headers.get('cache-control') == 'no-store')
     passed = sum(1 for _, ok, _ in R if ok)
     for n, ok, d in R: print(f"  {'PASS' if ok else 'FAIL'}  {n}" + (f"\n        -> {d}" if not ok else ''))
     print(f'\n{passed}/{len(R)} passed, {len(R) - passed} failed')

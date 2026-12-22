@@ -58,3 +58,11 @@ ALTER TABLE company ADD COLUMN IF NOT EXISTS cust_terms_days int NOT NULL DEFAUL
 ALTER TABLE company ADD COLUMN IF NOT EXISTS cust_credit_limit numeric(14,2) NOT NULL DEFAULT 5000;
 ALTER TABLE company ADD COLUMN IF NOT EXISTS supp_terms_days int NOT NULL DEFAULT 30;
 ALTER TABLE company ADD COLUMN IF NOT EXISTS costing_method text NOT NULL DEFAULT 'weighted_average';
+
+-- Security: failed sign-in limit, and sessions that end when a password changes
+CREATE TABLE IF NOT EXISTS login_attempt (
+  id bigserial PRIMARY KEY, username text NOT NULL, ip text, ok boolean NOT NULL, at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS login_attempt_user_at ON login_attempt (username, at);
+CREATE INDEX IF NOT EXISTS login_attempt_ip_at ON login_attempt (ip, at);
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0;

@@ -49,6 +49,30 @@ async def rule_error(_, e: Rule):
     return JSONResponse({'detail': str(e)}, status_code=400)
 
 
+# ---------------- browser protection headers ----------------
+# Scripts, styles, images and API calls only from this site; no other site may show these pages in a frame (clickjacking);
+# browsers must not guess file types. 'unsafe-inline' for styles only: the UI library sets inline style attributes.
+SECURITY_HEADERS = {
+    'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; "
+                               "font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
+    'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+    'Cross-Origin-Opener-Policy': 'same-origin',
+}
+
+
+@app.middleware('http')
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for k, v in SECURITY_HEADERS.items():
+        response.headers.setdefault(k, v)
+    if request.url.path.startswith('/api/'):
+        response.headers.setdefault('Cache-Control', 'no-store')        # business data never sits in a browser or proxy cache
+    return response
+
+
 # ---------------- stale browser copies ----------------
 @app.middleware('http')
 async def clear_stale_copies(request: Request, call_next):
@@ -90,15 +114,57 @@ class Ctx:
             raise HTTPException(403, "You don't have permission for this.")
 
 
+def issue_token(u):
+    """Signed sign-in token for 12 hours. 'v' is the login's token_version: changing the password bumps it, which ends
+    every other session of that login straight away."""
+    return jwt.encode({'uid': u['id'], 'v': u.get('token_version') or 0,
+                       'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
+
+
+LOCK_USER, LOCK_IP, LOCK_MINUTES = 5, 30, 15
+
+
+def client_ip(request: Request):
+    h = request.headers
+    return (h.get('x-real-ip') or h.get('x-forwarded-for', '').split(',')[0].strip() or (request.client.host if request.client else '')) or None
+
+
+def verify_password(username, password, ip):
+    """Check a username and password, with a limit on guessing: 5 wrong passwords for one login (since its last
+    successful sign-in) or 30 from one address within 15 minutes, and further tries are refused until the 15 minutes pass.
+    Every attempt is logged. Returns the user, or raises 401/429."""
+    username = username.strip().lower()
+    with tx() as cur:
+        cur.execute("DELETE FROM login_attempt WHERE at < now() - interval '1 day'")
+        win = f"now() - interval '{LOCK_MINUTES} minutes'"
+        last_ok = one(cur, "SELECT max(at) t FROM login_attempt WHERE username=%s AND ok", username)['t']
+        fu = one(cur, f"""SELECT count(*) n, min(at) first FROM login_attempt WHERE username=%s AND NOT ok AND at > {win}
+                             AND (%s::timestamptz IS NULL OR at > %s::timestamptz)""", username, last_ok, last_ok)
+        fi = one(cur, f"SELECT count(*) n, min(at) first FROM login_attempt WHERE ip=%s AND NOT ok AND at > {win}", ip) if ip else {'n': 0}
+        blocked = fu['n'] >= LOCK_USER or fi['n'] >= LOCK_IP
+        if blocked:
+            first = fu['first'] if fu['n'] >= LOCK_USER else fi['first']
+            wait = one(cur, f"SELECT greatest(1, ceil(extract(epoch FROM (%s::timestamptz + interval '{LOCK_MINUTES} minutes' - now())) / 60))::int m", first)['m']
+        else:
+            u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", username)
+            ok = bool(u) and bcrypt.checkpw(password.encode(), u['password_hash'].encode())
+            cur.execute("INSERT INTO login_attempt(username, ip, ok) VALUES (%s,%s,%s)", (username, ip, ok))
+    if blocked:
+        raise HTTPException(429, f'Too many wrong passwords. Wait {wait} minute{"s" if wait != 1 else ""} and try again.')
+    if not ok: raise HTTPException(401, 'Wrong username or password.')
+    return u
+
+
 def ctx(authorization: str = Header(''), x_company: Optional[str] = Header(None)) -> Ctx:
     ensure_schema()
     try:
-        uid = jwt.decode(authorization.removeprefix('Bearer '), SECRET, algorithms=['HS256'])['uid']
+        tok = jwt.decode(authorization.removeprefix('Bearer '), SECRET, algorithms=['HS256'])
+        uid = tok['uid']
     except Exception:
         raise HTTPException(401, 'Please sign in.')
     with tx() as cur:
-        u = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s AND active", uid)
-        if not u: raise HTTPException(401, 'Please sign in.')
+        u = one(cur, "SELECT id, username, full_name, role, token_version FROM app_user WHERE id=%s AND active", uid)
+        if not u or tok.get('v', 0) != u.pop('token_version'): raise HTTPException(401, 'Please sign in.')
         cid = None
         if x_company and x_company != 'ALL':
             c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
@@ -127,17 +193,13 @@ PORTAL_NAME = {'admin': 'Office', 'sales': 'Field sales', 'pos': 'POS till'}
 
 
 @app.post('/api/login')
-def login(b: Login):
+def login(b: Login, request: Request):
     ensure_schema()
-    with tx() as cur:
-        u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", b.username.strip().lower())
-    if not u or not bcrypt.checkpw(b.password.encode(), u['password_hash'].encode()):
-        raise HTTPException(401, 'Wrong username or password.')
+    u = verify_password(b.username, b.password, client_ip(request))
     if b.portal and u['role'] not in PORTALS.get(b.portal, set()):
         home = next((p for p, roles in PORTALS.items() if u['role'] in roles), 'admin')
         raise HTTPException(403, f"This login is for the {PORTAL_NAME[home]} page (/{home}), not {PORTAL_NAME.get(b.portal, b.portal)}.")
-    token = jwt.encode({'uid': u['id'], 'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
-    return {'token': token, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+    return {'token': issue_token(u), 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
 @app.get('/api/me')
@@ -285,10 +347,16 @@ def save_item(b: ItemIn, c: Ctx = Depends(company)):
 
 @app.get('/api/accounts')
 def accounts(c: Ctx = Depends(company)):
+    """Account list for pickers. Till and field roles don't use it at all; balances (bank, sales, profit) only for
+    roles that do the accounting."""
+    if c.role in ('cashier', 'field_sales'): raise HTTPException(403, "You don't have permission for this.")
     with tx() as cur:
-        return all_(cur, """SELECT a.id, a.code, a.name, a.type, a.special, a.parent_id,
+        rows = all_(cur, """SELECT a.id, a.code, a.name, a.type, a.special, a.parent_id,
                     (SELECT coalesce(sum(debit-credit),0) FROM gl_entry g WHERE g.account_id=a.id) balance
                     FROM account a WHERE a.company_id=%s AND coalesce(a.special,'') NOT IN ('CUSTOMER','SUPPLIER') ORDER BY a.code""", c.cid)
+    if not c.can('accounting'):
+        for r in rows: r.pop('balance', None)
+    return rows
 
 
 @app.get('/api/accounts/{acc_id}/ledger')
@@ -713,7 +781,9 @@ def _ensure_paytypes(cur, cid):
     for i, (code, name, kind, account) in enumerate([('CASH', 'Cash', 'cash', cash), ('CARD', 'Credit Card', 'card', bank),
                                                      ('DUITNOW', 'DuitNow', 'online', bank), ('BIBD', 'BIBD Online', 'online', acc(['BIBD'])),
                                                      ('BAIDURI', 'Baiduri Online', 'online', acc(['BAIDURI']))]):
-        cur.execute("INSERT INTO pos_paytype(company_id,code,name,kind,account_id,sort) VALUES (%s,%s,%s,%s,%s,%s)", (cid, code, name, kind, account, i))
+        # the till's first few requests arrive together and may all get here: the first one wins, the rest change nothing
+        cur.execute("""INSERT INTO pos_paytype(company_id,code,name,kind,account_id,sort) VALUES (%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT (company_id, code) DO NOTHING""", (cid, code, name, kind, account, i))
 
 
 def pos_ctx(c: Ctx = Depends(company)) -> Ctx:
@@ -1072,17 +1142,14 @@ class CreateWithOwner(NewCompany):
 
 
 @app.post('/api/start/create')
-def start_create(b: CreateWithOwner):
+def start_create(b: CreateWithOwner, request: Request):
     """Start screen, "Create a new company" on a set-up system: the wizard is filled in first, then the owner signs in to create it."""
     ensure_schema()
+    u = verify_password(b.owner_username, b.owner_password, client_ip(request))
+    if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
     with tx() as cur:
-        u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", b.owner_username.strip().lower())
-        if not u or not bcrypt.checkpw(b.owner_password.encode(), u['password_hash'].encode()):
-            raise HTTPException(401, 'Wrong username or password.')
-        if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
         made = _create_company(cur, b, u['id'])
-    token = jwt.encode({'uid': u['id'], 'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
-    return {**made, 'token': token, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+    return {**made, 'token': issue_token(u), 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
 @app.get('/api/setup/status')
@@ -1183,8 +1250,8 @@ def first_run(b: FirstRun):
             h = bcrypt.hashpw(b'demo123', bcrypt.gensalt()).decode()
             for un, fn, role in STAFF_LOGINS:
                 cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)", (un, fn, role, h))
-        user = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s", uid)
-    token = jwt.encode({'uid': uid, 'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
+        user = one(cur, "SELECT id, username, full_name, role, token_version FROM app_user WHERE id=%s", uid)
+    token = issue_token(user); user.pop('token_version')
     return {**made, 'token': token, 'user': user}
 
 
@@ -1268,12 +1335,15 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
         u = one(cur, "SELECT * FROM app_user WHERE id=%s", uid)
         if not u: raise HTTPException(404)
         if b.password: _check_login(u['username'], b.password)
+        if uid == c.user['id'] and b.password: raise Rule('Change your own password from the menu under your name (it asks for the current one).')
         if uid == c.user['id'] and (b.role != 'admin' or not b.active):
             raise Rule("You can't remove your own owner access or switch off your own login.")
         if u['role'] == 'admin' and (b.role != 'admin' or not b.active) and \
                 one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active AND id<>%s", uid)['n'] == 0:
             raise Rule('There must always be at least one active owner login.')
         cur.execute("UPDATE app_user SET full_name=%s, role=%s, active=%s WHERE id=%s", (b.full_name.strip(), b.role, b.active, uid))
+        if b.password or b.role != u['role']:      # new password or new role: their open sessions end (they sign in again)
+            cur.execute("UPDATE app_user SET token_version=token_version+1 WHERE id=%s", (uid,))
         if b.password:
             cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.password.encode(), bcrypt.gensalt()).decode(), uid))
         engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'edit', {'role': b.role, 'active': b.active, 'password_reset': bool(b.password)})
@@ -1286,13 +1356,17 @@ class MyPassword(BaseModel):
 
 
 @app.put('/api/me/password')
-def change_my_password(b: MyPassword, c: Ctx = Depends(ctx)):
+def change_my_password(b: MyPassword, request: Request, c: Ctx = Depends(ctx)):
+    _check_login(c.user['username'], b.new)
+    try:
+        verify_password(c.user['username'], b.current, client_ip(request))
+    except HTTPException as e:
+        if e.status_code == 401: raise Rule('Your current password is wrong.')
+        raise
     with tx() as cur:
-        u = one(cur, "SELECT * FROM app_user WHERE id=%s", c.user['id'])
-        if not bcrypt.checkpw(b.current.encode(), u['password_hash'].encode()): raise Rule('Your current password is wrong.')
-        _check_login(u['username'], b.new)
-        cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.new.encode(), bcrypt.gensalt()).decode(), u['id']))
-    return {'ok': True}
+        u = one(cur, """UPDATE app_user SET password_hash=%s, token_version=token_version+1 WHERE id=%s
+                         RETURNING id, token_version""", bcrypt.hashpw(b.new.encode(), bcrypt.gensalt()).decode(), c.user['id'])
+    return {'ok': True, 'token': issue_token(u)}     # this session carries on; every other session of this login ends
 
 
 # ---------------- backup, restore, reset (owner) ----------------
