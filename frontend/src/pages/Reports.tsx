@@ -120,12 +120,13 @@ function Body({ k, d, money, all }: { k: string; d: any; money: any; all: boolea
         <Table.Td className="num" fw={600}>{money(r.balance, { symbol: false })}</Table.Td></Table.Tr>)}</Table.Tbody>
       <Table.Tfoot><Table.Tr><Table.Td fw={700}>Total</Table.Td>{all && <Table.Td />}{['current', 'd30', 'd60', 'd90', 'brought_forward', 'balance'].map(c => <Table.Td key={c} className="num" fw={700}>{money(d.totals[c], { symbol: false })}</Table.Td>)}</Table.Tr></Table.Tfoot>
     </Table>)
+  const cost = k === 'sales-by-item' && d.some((r: any) => r.cost != null)          // counter sales don't get cost or profit
   if (k === 'sales-by-item') return (
     <Table verticalSpacing={3} fz="sm">
-      <Table.Thead><Table.Tr><Table.Th>Item</Table.Th>{all && <Table.Th>Co.</Table.Th>}<Table.Th className="num">Qty sold</Table.Th><Table.Th className="num">Sales</Table.Th><Table.Th className="num">Cost</Table.Th><Table.Th className="num">Profit</Table.Th><Table.Th className="num">Margin</Table.Th></Table.Tr></Table.Thead>
+      <Table.Thead><Table.Tr><Table.Th>Item</Table.Th>{all && <Table.Th>Co.</Table.Th>}<Table.Th className="num">Qty sold</Table.Th><Table.Th className="num">Sales</Table.Th>{cost && <><Table.Th className="num">Cost</Table.Th><Table.Th className="num">Profit</Table.Th><Table.Th className="num">Margin</Table.Th></>}</Table.Tr></Table.Thead>
       <Table.Tbody>{d.map((r: any, i: number) => <Table.Tr key={i}><Table.Td><Text size="sm" fw={600}>{r.code}</Text><Text size="xs" c="dimmed">{r.description}</Text></Table.Td>{all && <Table.Td>{r.company}</Table.Td>}
-        <Table.Td className="num">{qty(r.qty)} {r.base_uom}</Table.Td><Table.Td className="num">{money(r.sales, { symbol: false })}</Table.Td><Table.Td className="num">{money(r.cost, { symbol: false })}</Table.Td>
-        <Table.Td className="num" fw={600}>{money(r.profit, { symbol: false })}</Table.Td><Table.Td className="num">{Number(r.sales) ? Math.round(Number(r.profit) / Number(r.sales) * 100) + '%' : ''}</Table.Td></Table.Tr>)}</Table.Tbody>
+        <Table.Td className="num">{qty(r.qty)} {r.base_uom}</Table.Td><Table.Td className="num">{money(r.sales, { symbol: false })}</Table.Td>{cost && <><Table.Td className="num">{money(r.cost, { symbol: false })}</Table.Td>
+        <Table.Td className="num" fw={600}>{money(r.profit, { symbol: false })}</Table.Td><Table.Td className="num">{Number(r.sales) ? Math.round(Number(r.profit) / Number(r.sales) * 100) + '%' : ''}</Table.Td></>}</Table.Tr>)}</Table.Tbody>
     </Table>)
   if (k === 'sales-by-customer') return (
     <Table verticalSpacing={3} fz="sm"><Table.Thead><Table.Tr><Table.Th>Customer</Table.Th>{all && <Table.Th>Co.</Table.Th>}<Table.Th className="num">Documents</Table.Th><Table.Th className="num">Sales</Table.Th></Table.Tr></Table.Thead>

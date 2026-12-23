@@ -20,7 +20,7 @@ SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-
 # On Vercel, refuse to serve anything until the required settings exist (never run a public deployment with
 # the development signing key, or point it at a database on localhost). The page names what's missing, never values.
 MISSING = [k for k in ('MSB_SECRET', 'DATABASE_URL') if os.environ.get('VERCEL') and not os.environ.get(k)]
-app = FastAPI(title='MSB Ledger')
+app = FastAPI(title='MSB Ledger', docs_url=None, redoc_url=None, openapi_url=None)      # no public list of every endpoint and field
 
 if MISSING:
     from fastapi.responses import PlainTextResponse
@@ -446,6 +446,7 @@ def customers(q: str = '', c: Ctx = Depends(company)):
 
 @app.get('/api/customers/{cust_id}')
 def customer(cust_id: int, c: Ctx = Depends(company)):
+    c.need('customers')
     with tx() as cur:
         x = one(cur, f"SELECT x.*, {_bal_sql()} AS balance FROM customer x WHERE id=%s AND company_id=%s", cust_id, c.cid)
         if not x: raise HTTPException(404)
@@ -1016,6 +1017,7 @@ def payment_defaults(doc_id: int, c: Ctx = Depends(company)):
 
 @app.get('/api/open-items')
 def open_items(party: str, party_id: int, c: Ctx = Depends(company)):
+    c.need('receipts' if party == 'customer' else 'accounting')
     with tx() as cur:
         return reports.open_items(cur, c.cid, party, party_id)
 
@@ -1109,6 +1111,7 @@ def list_requests(status: str = '', c: Ctx = Depends(company)):
 
 @app.get('/api/requests/{rid}')
 def get_request(rid: int, c: Ctx = Depends(company)):
+    if c.role != 'field_sales': c.need('sales')
     with tx() as cur:
         r = one(cur, f"""SELECT r.*, cu.name customer, cu.code customer_code, cu.credit_limit, {_bal_sql('cu')} customer_balance,
                          u.full_name salesperson, rv.full_name reviewer, so.doc_no sales_order_no
@@ -2313,6 +2316,8 @@ def report(name: str, request: Request, c: Ctx = Depends(ctx)):
     if not fn: raise HTTPException(404)
     with tx() as cur:
         out = fn(cur, scope, **p)
+    if name == 'sales-by-item' and c.role not in SEES_COST:
+        for r in out: r.pop('cost', None); r.pop('profit', None)
     return out
 
 
@@ -2325,6 +2330,7 @@ if os.path.isdir(DIST):
 
     @app.get('/{path:path}')
     def spa(path: str):
+        if path == 'api' or path.startswith('api/') or path in ('docs', 'redoc', 'openapi.json'): raise HTTPException(404)
         # a real file (favicon, icons) if there is one inside dist, otherwise the app page (/admin, /sales, /pos, ...)
         f = os.path.realpath(os.path.join(DIST, path))
         ok_file = path and f.startswith(_ROOT + os.sep) and os.path.isfile(f)

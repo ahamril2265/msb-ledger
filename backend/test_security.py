@@ -77,6 +77,26 @@ def company_money():
         check(f'{u} still gets the full dashboard', d.status_code == 200 and {'cash_bank', 'gross_profit', 'stock_value'} <= set(d.json()), d.text[:200])
 
 
+def each_role_sees_its_own():
+    """M5 + M8: records other roles have no business reading, and no public API documentation."""
+    hd = {u: kit.sign_in(c, u) for u in ('till1', 'ali', 'siti', 'store', 'counter', 'books')}
+    with tx() as cur:
+        co = one(cur, "SELECT id FROM company ORDER BY id LIMIT 1")['id']; cust = one(cur, "SELECT id FROM customer WHERE company_id=%s LIMIT 1", co)['id']
+        supp = one(cur, "SELECT id FROM supplier WHERE company_id=%s LIMIT 1", co)['id']; it = one(cur, "SELECT id FROM item WHERE company_id=%s LIMIT 1", co)['id']
+    get = lambda u, p: c.get(p, headers={**hd[u], 'X-Company': str(co)})
+    r = c.post('/api/requests', headers={**hd['ali'], 'X-Company': str(co)}, json={'customer_id': cust, 'lines': [{'item_id': it, 'qty': 1, 'unit_price': 1}]})
+    rid = r.json()['id']
+    table = {f'/api/customers/{cust}': {'counter', 'books'}, f'/api/open-items?party=customer&party_id={cust}': {'counter', 'books'},
+             f'/api/open-items?party=supplier&party_id={supp}': {'books'}, f'/api/requests/{rid}': {'ali', 'counter', 'books'}}
+    for path, allowed in table.items():
+        rs = {u: get(u, path).status_code for u in hd}
+        check(f"{path.split('?')[0].rsplit('/', 1)[0] if path[-1].isdigit() and '?' not in path else path.split('&')[0]}: only {', '.join(sorted(allowed))}", {u for u, s in rs.items() if s == 200} == allowed and set(rs.values()) <= {200, 403}, rs)
+    s, b = get('counter', '/api/reports/sales-by-item').json(), get('books', '/api/reports/sales-by-item').json()
+    check('counter sales get sales by item without cost or profit; the bookkeeper sees both', s and not {'cost', 'profit'} & set(s[0]) and {'cost', 'profit'} <= set(b[0]))
+    rs = [c.get(p).status_code for p in ('/docs', '/redoc', '/openapi.json', '/api/nothing-here')]
+    check('no public API documentation, and unknown API addresses say 404', rs == [404] * 4, rs)
+
+
 def two_step():
     """H5: codes from an authenticator app, recovery codes, and asking again before whole-system actions."""
     import mfa, time
@@ -205,7 +225,7 @@ try:
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
     O = kit.sign_in(c, 'owner')
-    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, two_step, old_sessions): t()
+    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, two_step, old_sessions): t()
 finally:
     for n, ok, d in R: print(('  ok   ' if ok else '  FAIL ') + n + (f'\n         -> {d}' if d else ''))
     print(f'{sum(o for _, o, _ in R)}/{len(R)} passed, {sum(not o for _, o, _ in R)} failed')
