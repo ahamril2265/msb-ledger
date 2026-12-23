@@ -32,8 +32,9 @@ export default function Reports() {
   const list = REPORTS.filter(r => can(r.perm)).map(r => r.key === 'sales-by-item' && !me!.sees_cost ? { ...r, label: 'Sales by item' } : r)
   const rep = list.find(r => r.key === name) || list[0]
   const [partyId, setPartyId] = useState<number | null>(Number(new URLSearchParams(window.location.search).get('party')) || null)
-  const [from, setFrom] = useState(yearStart(company?.fiscal_year_start)); const [to, setTo] = useState(iso(new Date())); const [data, setData] = useState<any>(null)
+  const [from, setFrom] = useState(yearStart(company?.fiscal_year_start)); const [to, setTo] = useState(iso(new Date())); const [loaded, setLoaded] = useState<{ k: string; d: any } | null>(null)
   const lastKey = useRef('')
+  const data = loaded && loaded.k === rep?.key ? loaded.d : null      // never draw one report with another one's figures
   useEffect(() => {
     if (!rep) return
     const p = new URLSearchParams(rep.q || '')
@@ -42,8 +43,8 @@ export default function Reports() {
     if (companyId === 'ALL') p.set('company', 'ALL')
     if (rep.party) { if (!partyId || companyId === 'ALL') return; p.set('party_id', String(partyId)) }
     const key = `${rep.api || rep.key}?${p}`
-    if (key !== lastKey.current) { setData(null); lastKey.current = key }      // a background refresh reloads in place
-    api(`/reports/${key}`, { quiet: true }).then(setData).catch(() => {})
+    if (key !== lastKey.current) { setLoaded(null); lastKey.current = key }      // a background refresh reloads in place
+    api(`/reports/${key}`, { quiet: true }).then(d => { if (lastKey.current === key) setLoaded({ k: rep.key, d }) }).catch(() => {})
   }, [rep?.key, from, to, companyId, partyId, tick])
   if (!rep) return <Alert>No reports available for your role.</Alert>
   const all = companyId === 'ALL'

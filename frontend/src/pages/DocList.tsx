@@ -16,6 +16,8 @@ export const statusBadge = (d: any) => {
   return <Badge color="teal" variant="light">Posted</Badge>
 }
 
+const plural = (n: string) => n === 'Goods Received' ? n : n.endsWith('Entry') ? n.slice(0, -1) + 'ies' : n + 's'
+
 export default function DocList() {
   const { type = 'IV' } = useParams(); const nav = useNavigate(); const { money, companyId, tick } = useApp()
   const [q, setQ] = useState(''); const [dq] = useDebouncedValue(q, 250); const [status, setStatus] = useState('')
@@ -31,7 +33,7 @@ export default function DocList() {
   return (
     <>
       <Group justify="space-between" mb="md">
-        <Title order={2}>{name === 'Cash Sale' ? 'Cash sales (POS)' : name + 's'}</Title>
+        <Title order={2}>{name === 'Cash Sale' ? 'Cash sales (POS)' : plural(name)}</Title>
         <Button leftSection={<IconPlus size={16} />} onClick={() => nav('/new/' + type)}>New {name.toLowerCase()}</Button>
       </Group>
       <Paper withBorder radius="md" p="md">
