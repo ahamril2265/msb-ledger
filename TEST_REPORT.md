@@ -1,11 +1,11 @@
 # MSB Ledger: test report (16 Dec 2026)
 
-**Result: 417 of 417 automated checks pass** (17 Dec 2026), plus a browser pass over every screen with no server errors.
+**Result: 423 of 423 automated checks pass** (23 Dec 2026), plus a browser pass over every screen with no server errors.
 The full log is in [TEST_RESULTS.txt](TEST_RESULTS.txt). Re-run with:
 ```powershell
 cd E:\MSB\msb-ledger\backend; $env:MSB_DSN="host=localhost port=5434 dbname=msbledger_test user=msb"; python setup_db.py --reset; python seed_demo.py; python test_system.py
 ```
-Also: `python test_first_run.py` (23 checks: the login-free first run on a scratch empty database it creates and drops), and `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
+Six more suites, 369 checks, each on a scratch database it creates and drops: `test_first_run` (116), `test_audit_pack` (42), `test_chart_of_accounts` (32), `test_opening_balances` (32), `test_security` (117: sessions, passwords, sign-in limits, roles, audit trail, two-step sign-in) and `test_database_role` (30: the app on the limited database login). Also `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
 
 The tests run on a **separate test database** (`msbledger_test`), so the demo data is untouched. The script refuses to run against any other database.
 

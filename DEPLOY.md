@@ -3,12 +3,12 @@
 **How it runs**
 - **Vercel** runs the app as one FastAPI function (`backend/main.py`, set in `pyproject.toml`) that answers every address: the API and the web screens (`frontend/`, built during deployment).
 - **Neon** holds the PostgreSQL database.
-- **Importing from SQL Account and Peachtree stays on the office PC.** It needs Firebird and the company files, which Vercel doesn't have. Run it on the PC with `DATABASE_URL` pointing at Neon. The office *Re-import* button won't work on Vercel.
+- **Importing from SQL Account and Peachtree stays on the office PC.** It needs Firebird and the company files, which Vercel doesn't have. Run it on the PC with `DATABASE_URL` pointing at Neon (the owner's direct string). The office *Re-import* button won't work on Vercel.
 - Dates are kept on Brunei time (`MSB_TIMEZONE`, default `Asia/Brunei`), because Vercel and Neon run on UTC.
 
 ## Settings: `.env` locally, the dashboard on Vercel
 - **On this PC:** settings live in `.env` in the project folder. Copy `.env.example` to `.env` and fill in what you need. Git ignores `.env`, so your Neon password never gets committed. Anything already set in the real environment wins over the file.
-- **On Vercel:** there's no `.env` file. Enter the same names under **Project → Settings → Environment Variables** (step 4).
+- **On Vercel:** there's no `.env` file. Enter the same names under **Project → Settings → Environment Variables** (step 5).
 
 The commands below use `$env:...` for one-off runs. Putting the same values in `.env` works too.
 
@@ -21,7 +21,7 @@ The commands below use `$env:...` for one-off runs. Putting the same values in `
 ## 2. Load the data into Neon (on the office PC)
 Pick one.
 
-**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` asks for the setup code (`MSB_SETUP_CODE`, step 4) and then opens the New Company Setup wizard; its last step creates the owner login, and the owner then sets up an authenticator app. Without the code nobody can claim the empty system.
+**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` asks for the setup code (`MSB_SETUP_CODE`, step 5) and then opens the New Company Setup wizard; its last step creates the owner login, and the owner then sets up an authenticator app. Without the code nobody can claim the empty system.
 ```powershell
 $env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes
@@ -44,21 +44,33 @@ cd E:\MSB\msb-ledger\backend; python setup_db.py --reset; python copy_company.py
 ```
 (Add `python seed_demo.py` if you want the demo activity.)
 
-## 3. Passwords and lost phones (on the PC, against Neon)
-Generated logins get random passwords, shown once. To set a new one, or to turn off two-step sign-in for an owner who lost both phone and recovery codes:
+## 3. The limited database login (recommended)
+Neon's own connection string can change and delete tables. The live site only needs rows, so give it a login that can do no more than that. On the office PC:
+```powershell
+$env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
+cd E:\MSB\msb-ledger\backend; python migrate.py --app-role
+```
+The new connection string goes to your clipboard and isn't shown. Paste it into Vercel as `DATABASE_URL` (step 5). Keep Neon's own string for the commands in this guide only.
+
+- **After an update that changes the database,** run the same commands with `python migrate.py` (without `--app-role`) before or right after pushing. If it's needed, the site says "The database needs an update first".
+- **To change the limited login's password,** run it with `--app-role` again and paste the new string into Vercel.
+- If you leave Neon's own string in Vercel, the site keeps updating the database by itself, as before.
+
+## 4. Passwords and lost phones (on the PC, against Neon)
+Generated logins get temporary passwords, shown once; they work for 24 hours and only to choose a new one. If the owner's ran out, set a new one here (12 characters or more). To set a new one, or to turn off two-step sign-in for an owner who lost both phone and recovery codes:
 ```powershell
 $env:DATABASE_URL = "<direct connection string>"
 cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password.py owner
 python set_password.py --reset-mfa owner
 ```
 
-## 4. Deploy to Vercel
+## 5. Deploy to Vercel
 1. Push this repository to GitHub (private), then **Add New → Project** in Vercel and import it. Vercel reads `vercel.json`, so leave the build settings as they are.
 2. Under **Settings → Environment Variables**, add:
 
 | Variable | Value |
 |---|---|
-| `DATABASE_URL` | The Neon **pooled** connection string |
+| `DATABASE_URL` | The limited login's connection string from step 3 (or Neon's **pooled** one) |
 | `MSB_SECRET` | A long random string; the app refuses to start without it. Don't change it later: that signs everyone out and breaks their two-step codes. Make one in PowerShell: `-join ((1..48) | % { [char](Get-Random -Min 33 -Max 127) })` |
 | `MSB_SETUP_CODE` | Another random string, 16+ characters: `[guid]::NewGuid().ToString('N')`. Asked for only while the system is empty; without it an empty site can't be set up |
 | `MSB_POS_COMPANY` | `MUSTAWA` (optional, that's the default) |
@@ -75,6 +87,7 @@ python set_password.py --reset-mfa owner
 | `.vercelignore` | Keeps the local database, `.env` and build output out of uploads |
 | `.env.example` | Every setting with its default; copy to `.env` locally |
 | `scripts/push_to_neon.ps1` | Copies the local database into Neon |
+| `backend/migrate.py` | Brings the database up to date; creates the limited login |
 | `backend/set_password.py` | Sets a login's password, or resets its two-step sign-in |
 
 The local database (`data/`) and the company files are never committed or uploaded.

@@ -28,8 +28,8 @@ const yearStart = (startMonth = 1) => {
 }
 
 export default function Reports() {
-  const { name } = useParams(); const nav = useNavigate(); const { can, companyId, company, money, tick } = useApp()
-  const list = REPORTS.filter(r => can(r.perm))
+  const { name } = useParams(); const nav = useNavigate(); const { me, can, companyId, company, money, tick } = useApp()
+  const list = REPORTS.filter(r => can(r.perm)).map(r => r.key === 'sales-by-item' && !me!.sees_cost ? { ...r, label: 'Sales by item' } : r)
   const rep = list.find(r => r.key === name) || list[0]
   const [partyId, setPartyId] = useState<number | null>(Number(new URLSearchParams(window.location.search).get('party')) || null)
   const [from, setFrom] = useState(yearStart(company?.fiscal_year_start)); const [to, setTo] = useState(iso(new Date())); const [data, setData] = useState<any>(null)

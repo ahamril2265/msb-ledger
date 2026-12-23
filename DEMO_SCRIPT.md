@@ -17,7 +17,7 @@ Every figure below was worked out by hand and checked against the system in a fu
 3. Have the **setup code** at hand (the `MSB_SETUP_CODE` value in Vercel) and a phone with an **authenticator app** (Google Authenticator, Microsoft Authenticator or Authy) for the owner login.
 4. Have a second browser window ready (or a phone) for the field-sales page, and a tablet if you have one for the till.
 
-**Logins.** None exist until setup finishes. At the *Your login* step you create the owner. Tick *Also create a login for each staff role* so every page can be tried. Each gets its own random password, shown **once** when setup finishes: click *Copy all* and keep the list open for the demo.
+**Logins.** None exist until setup finishes. At the *Your login* step you create the owner. Tick *Also create a login for each staff role* so every page can be tried. Each gets its own temporary password, shown **once** when setup finishes: click *Copy all* and keep the list open for the demo. The first time each one signs in, it asks for a new password of 12 characters or more (for example four unrelated words). The temporary ones stop working after 24 hours.
 
 | Page | Login | Role |
 |---|---|---|
@@ -72,7 +72,7 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 
 ## 4. Field sales on a phone, then approval (2 min)
 
-1. In the second window (phone-sized), open `/sales` and sign in as `ali`. *Check stock* shows 2,000 PKT and the selling prices, **but no cost**.
+1. In the second window (phone-sized), open `/sales`, sign in as `ali` and choose a password when asked. *Check stock* shows 2,000 PKT and the selling prices, **but no cost**.
 2. *New order:* type `C001` and it shows how much the customer already owes. Add T1013, switch to **BAG**, quantity **3**. Total 135.00. *Submit for approval*.
 3. Back in `/admin` as owner, the dashboard says **"1 order from field sales waiting for approval"** → *Review now*. Open REQ-00001 and change the quantity to **4**. The original request ("Salesperson asked: 3") stays visible. Add a note, then **Approve & create sales order**. It becomes SO-00001.
 4. On the phone, *My orders* shows it as **Approved**, with the owner's change highlighted.
@@ -87,7 +87,7 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 
 ## 6. The till: keyboard and touch (2.5 min)
 
-Open `/pos` and sign in as `till1`. The till sells for the company you set up.
+Open `/pos`, sign in as `till1` and choose a password when asked. The till sells for the company you set up.
 
 1. **Touch mode.** On a tablet it switches on by itself; on a laptop tap **Touch mode** in the top bar.
 2. **Open the counter:** tap **1 5 0** on the number pad for a B$ 150 float. No on-screen keyboard appears.
@@ -117,7 +117,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 
 ## 8. Running it as a real business (1.5 min)
 
-- **Users & logins:** *New login* creates a cashier with a role and password, and shows which page they sign in at. Switching a login off signs that person out at their next click.
+- **Users & logins:** *New login* creates a cashier, shows a temporary password once and says which page they sign in at. The cashier chooses their own password at the first sign-in, so the owner never knows it. Switching a login off signs that person out at their next click.
 - **Chart of accounts:** *New account* (for example 1030 Bank - Baiduri, marked as a bank account, so it appears in the payment screens). Open an account to rename, recode, switch off (at a zero balance) or delete it (if never used). The main bank account explains that the posting rules use it, so it can only be renamed.
 - **Live updates:** open the dashboard on a second device (or a second browser), ring up a till sale on the first; within 20 seconds the dashboard and lists update without a refresh.
 - **Settings:** company details and defaults are editable; *Period lock* closes a month.
@@ -146,13 +146,14 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 
 - **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the dashboard, the chart of accounts or any balances.
 - **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago).
-- **Wrong passwords:** after **5** wrong passwords a login is locked for 15 minutes ("Too many wrong passwords or codes…").
+- **Wrong passwords:** after **5** wrong passwords the next try has to wait 30 seconds, then 1 minute, 2 minutes and so on ("Too many wrong passwords or codes…"). Try it with `store`: in a browser that has never signed in as `store`, so nobody else is held up.
+- **Weak passwords:** try `password1234` or the company's name as a new password: refused.
 - **Password changes:** changing your password (*menu under your name*) signs out every other session of that login immediately.
 - **Under the hood:**
   - passwords are bcrypt-hashed; sessions live in the database behind cookies that scripts can't read;
   - every page has browser protection headers;
   - all database queries are parameterised;
-  - over 700 automated checks cover the accounting, the roles and the security.
+  - over 790 automated checks cover the accounting, the roles and the security.
 
 ## Talking points: the integration
 
