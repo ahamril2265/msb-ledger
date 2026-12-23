@@ -4,16 +4,16 @@ usage:  python set_password.py <username>              (asks for the new passwor
         python set_password.py --list                  (show the logins and their roles)
 Each change ends that login's open sessions and is written to the audit trail.
 Against Neon: set DATABASE_URL first."""
-import getpass, os, sys
+import getpass, sys
 from db import tx, one, all_
-import engine, passwords
+import engine, migrate, passwords
 
 if __name__ == '__main__':
     args = sys.argv[1:]
     if not (len(args) == 1 or (len(args) == 2 and args[0] == '--reset-mfa')) or args == ['--reset-mfa']:
         sys.exit(__doc__)
     with tx() as cur:
-        cur.execute(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations.sql')).read())
+        migrate.ensure(cur)
         if args[0] == '--list':
             for u in all_(cur, "SELECT username, full_name, role, active, mfa_on FROM app_user ORDER BY id"):
                 print(f"{u['username']:10} {u['role']:12} {'two-step' if u['mfa_on'] else '':9} {u['full_name']}{'' if u['active'] else '  (inactive)'}")

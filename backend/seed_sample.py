@@ -9,7 +9,7 @@ WARNING: this deletes everything in the target database first."""
 import datetime, os, random, sys
 from decimal import Decimal
 from db import tx, one, all_, r2, DSN
-import engine, seed_demo
+import engine, migrate, seed_demo
 from passwords import new_password, hash_password
 
 random.seed(2026)
@@ -86,7 +86,7 @@ def build(cur, with_companies=True):
     cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
     here = os.path.dirname(__file__)
     cur.execute(open(os.path.join(here, 'schema.sql')).read())
-    cur.execute(open(os.path.join(here, 'migrations.sql')).read())
+    migrate.apply(cur)
     if not with_companies: return []       # brand-new system: no logins either; the setup wizard creates the owner
     made = [(u, new_password()) for u, _, _ in USERS]         # printed once by the caller
     for (u, n, r), (_, pw) in zip(USERS, made):

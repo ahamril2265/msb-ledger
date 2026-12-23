@@ -174,6 +174,62 @@ def passwords_and_guessing():
     with tx() as cur: cur.execute("DELETE FROM login_attempt")
 
 
+def trail_and_limits():
+    """M7 + M9: every sensitive change leaves a record, and costly requests are limited."""
+    import json
+    P = {**O, 'X-Company': str(c.get('/api/me', headers=O).json()['companies'][0]['id'])}; co = int(P['X-Company'])
+    def newest():
+        with tx() as cur: return one(cur, "SELECT entity, action, detail, user_id FROM audit_log ORDER BY id DESC LIMIT 1")
+    c.put('/api/company/settings', headers=P, json={'currency_symbol': 'X$'}); r = newest()
+    check('changing the currency is recorded, old and new', r['action'] == 'currency' and r['detail']['to'] == 'X$' and r['detail']['from'], r)
+    c.put('/api/company/settings', headers=P, json={'currency_symbol': r['detail']['from']})
+    with tx() as cur:
+        g = one(cur, "SELECT id FROM gl_entry WHERE company_id=%s LIMIT 1", co)['id']; a = one(cur, "SELECT * FROM allocation WHERE company_id=%s LIMIT 1", co)
+    c.post('/api/bank/clear', headers=P, json={'entry_ids': [g], 'cleared_on': '2026-12-01'}); r = newest()
+    check('ticking a bank entry as cleared is recorded', (r['entity'], r['action'], r['detail']['entries']) == ('bank', 'clear', [g]), r)
+    c.post('/api/bank/clear', headers=P, json={'entry_ids': [g], 'cleared_on': None}); check('...and unticking it', newest()['action'] == 'unclear')
+    x = c.delete(f"/api/allocations/{a['id']}", headers=P); r = newest()
+    check('removing a payment match is recorded with its amount', x.status_code == 200 and r['action'] == 'unmatch' and float(r['detail']['amount']) == float(a['amount']), r)
+    check('...and an unknown match says 404', c.delete('/api/allocations/99999999', headers=P).status_code == 404)
+    b = kit.sign_in(c, 'books'); c.put('/api/me/password', headers=b, json={'current': kit.PW, 'new': 'violet kettle marching 9'}); r = newest()
+    check('changing your own password is recorded, without the password', r['action'] == 'password_change' and r['user_id'] and 'violet' not in json.dumps(r['detail']), r)
+    kit.set_passwords('books')
+    uid = next(u['id'] for u in c.get('/api/users', headers=O).json()['users'] if u['username'] == 'siti')
+    c.put(f'/api/users/{uid}', headers=O, json={'full_name': 'Siti', 'role': 'sales', 'active': True, 'reset_password': True}); r = newest()['detail']
+    check('a role change and password reset are recorded: whose, from what, to what', (r['username'], r['role_was'], r['role'], r['password_reset']) == ('siti', 'field_sales', 'sales', True), r)
+    with tx() as cur:
+        cur.execute("INSERT INTO login_attempt(username, ip, ok, at) VALUES ('books','x',true,now() - interval '300 days'), ('books','x',true,now() - interval '400 days')")
+    c.post('/api/login', json={'username': 'counter', 'password': kit.PW})
+    with tx() as cur: n = one(cur, "SELECT count(*) n FROM login_attempt WHERE ip='x'")['n']
+    check('sign-in records are kept for a year', n == 1, n)
+    # limits
+    main.LIMITS = True
+    with tx() as cur: cur.execute("DELETE FROM rate_limit")
+    from concurrent.futures import ThreadPoolExecutor
+    def many(f, n):
+        with ThreadPoolExecutor(8) as ex: return sorted(ex.map(lambda _: f(), range(n)))
+    s = many(lambda: c.get('/api/setup/status', headers={'X-Real-IP': '9.9.9.9'}).status_code, 125)
+    check('public pages: 120 a minute per address, exact even for simultaneous requests', s.count(200) == 120 and s.count(429) == 5, (s.count(200), s.count(429)))
+    check('...other addresses are not affected', c.get('/api/setup/status', headers={'X-Real-IP': '9.9.9.8'}).status_code == 200)
+    pk = c.post('/api/audit-packs', headers=P, json={'date_from': '2026-10-01', 'date_to': '2026-12-31'}).json()['id']
+    with tx() as cur: cur.execute("INSERT INTO rate_limit(key, started, n) SELECT k || ':' || id, now(), m FROM app_user, (VALUES ('file', 19), ('report', 119), ('backup', 9), ('restore', 10)) v(k, m) WHERE username='owner'")
+    two = lambda f: [f().status_code for _ in range(2)]
+    O2 = kit.sign_in(c, 'owner'); P2 = {**O2, 'X-Company': P['X-Company']}
+    got = {'file': two(lambda: c.get(f'/api/audit-packs/{pk}/file/pdf', headers=P2)), 'report': two(lambda: c.get('/api/reports/trial-balance', headers=P2)), 'backup': two(lambda: c.get('/api/admin/backup', headers=O2))}
+    check('PDF and Excel files, reports and backups have a limit per person', all(v == [200, 429] for v in got.values()), got)
+    r = c.post('/api/admin/restore', headers=O2, json={}); check('...restores too, before the upload is read', r.status_code == 429 and 'minute' in r.json()['detail'], r.text)
+    with tx() as cur: cur.execute("UPDATE rate_limit SET started = now() - interval '61 minutes'")
+    check('...and it works again when the window is over', c.get('/api/reports/trial-balance', headers=P2).status_code == 200)
+    main.LIMITS = False
+    import asyncio
+    class Big:
+        async def stream(self):
+            for _ in range(5): yield b'x' * 1000
+    try: asyncio.run(main._upload(Big(), most=3000)); e = None
+    except main.HTTPException as x: e = x.status_code
+    check('an upload that is too big is dropped while it arrives', e == 413)
+
+
 def two_step():
     """H5: codes from an authenticator app, recovery codes, and asking again before whole-system actions."""
     import mfa, time
@@ -302,7 +358,7 @@ try:
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
     O = kit.sign_in(c, 'owner')
-    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, passwords_and_guessing, two_step, old_sessions): t()
+    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, passwords_and_guessing, trail_and_limits, two_step, old_sessions): t()
 finally:
     for n, ok, d in R: print(('  ok   ' if ok else '  FAIL ') + n + (f'\n         -> {d}' if d else ''))
     print(f'{sum(o for _, o, _ in R)}/{len(R)} passed, {sum(not o for _, o, _ in R)} failed')

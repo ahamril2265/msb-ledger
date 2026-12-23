@@ -15,6 +15,8 @@ def hash_of(pw):
 
 def client(app):
     from fastapi.testclient import TestClient
+    import main
+    main.LIMITS = False                   # the suites send hundreds of requests a minute; test_security.py turns it on to test it
 
     class Client(TestClient):
         """Keeps no cookies of its own: each request is exactly who its headers say, so many people can be signed in at once."""

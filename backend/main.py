@@ -13,7 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from db import tx, one, all_, D, r2, Rule
 import engine, importer, mfa, reports
-import passwords
+import migrate, passwords
 from passwords import RETIRED, new_password, hash_password
 
 SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-change-me')
@@ -106,14 +106,56 @@ _SCHEMA_OK = False
 
 
 def ensure_schema():
-    """Apply migrations.sql once per server process, so a deployed database (e.g. Neon) picks up new columns by itself.
-    Every statement in it is idempotent; an advisory lock stops two cold starts upgrading at the same moment."""
+    """Once per server process: a deployed database (e.g. Neon) picks up new columns by itself. With the limited database
+    login the app can't do that, so it says what to run (migrate.py)."""
     global _SCHEMA_OK
     if _SCHEMA_OK: return
-    with tx() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(724001)")
-        cur.execute(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'migrations.sql')).read())
+    try:
+        with tx() as cur: migrate.ensure(cur)
+    except migrate.OutOfDate:
+        raise HTTPException(503, 'The database needs an update first. On the office PC run: python migrate.py (see DEPLOY.md).')
     _SCHEMA_OK = True
+
+
+# ---------------- limits & system record ----------------
+LIMITS = True
+
+
+def limit(what, who, most, minutes):
+    """At most so many requests per person or address in a time window. Counted in the database, so it holds across server instances."""
+    if not LIMITS: return
+    with tx() as cur:                      # its own transaction: the count stays even when the request is refused
+        r = one(cur, """INSERT INTO rate_limit AS r (key, started, n) VALUES (%s, now(), 1) ON CONFLICT (key) DO UPDATE SET
+                          n = CASE WHEN r.started < now() - make_interval(mins => %s) THEN 1 ELSE r.n + 1 END,
+                          started = CASE WHEN r.started < now() - make_interval(mins => %s) THEN now() ELSE r.started END
+                        RETURNING n, extract(epoch FROM started + make_interval(mins => %s) - now())::float AS rest""", f'{what}:{who}', minutes, minutes, minutes)
+        if r['n'] == 1: cur.execute("DELETE FROM rate_limit WHERE started < now() - interval '1 day'")
+    if r['n'] > most: raise HTTPException(429, f"Too many requests. Wait {_wait_text(max(1, int(-(-r['rest'] // 1))))} and try again.")
+
+
+def visitor(request: Request):
+    """Pages anyone can ask for before signing in."""
+    ensure_schema()
+    limit('visitor', client_ip(request), 120, 1)
+
+
+async def _upload(request: Request, most=100_000_000):
+    """The body of an uploaded backup, refused as soon as it is too big."""
+    import json
+    parts, size = [], 0
+    async for part in request.stream():
+        size += len(part)
+        if size > most: raise HTTPException(413, 'This file is too big for a backup.')
+        parts.append(part)
+    try:
+        return json.loads(b''.join(parts))
+    except ValueError:
+        raise Rule('This is not an MSB Ledger backup file.')
+
+
+def system_log(cur, request: Request, username, action, detail=None):
+    import json
+    cur.execute("INSERT INTO system_log(username, ip, action, detail) VALUES (%s,%s,%s,%s)", (username, client_ip(request), action, json.dumps(detail or {}, default=str)))
 
 
 # ---------------- auth & context ----------------
@@ -253,6 +295,7 @@ def verify_password(username, password, request: Request, code=None, ask_code=Tr
                     ok = _use_code(cur, u, code.strip()); bad_code = not ok
             if not need_code and not broken:       # half a sign-in is not a success: it must not reset the count of wrong codes
                 cur.execute("INSERT INTO login_attempt(username, ip, ok, at, device) VALUES (%s,%s,%s,clock_timestamp(),%s)", (username, ip, ok and not expired, lane))
+            if ok: cur.execute("DELETE FROM login_attempt WHERE at < now() - interval '1 year'")
     if wait > 0:
         raise HTTPException(429, f'Too many wrong passwords or codes. Wait {_wait_text(int(-(-wait // 1)))} and try again.')
     if broken:
@@ -1086,7 +1129,10 @@ def add_alloc(b: Alloc, c: Ctx = Depends(company)):
 def del_alloc(alloc_id: int, c: Ctx = Depends(company)):
     c.need('receipts')
     with tx() as cur:
-        cur.execute("DELETE FROM allocation WHERE id=%s AND company_id=%s", (alloc_id, c.cid))
+        a = one(cur, "DELETE FROM allocation WHERE id=%s AND company_id=%s RETURNING from_doc_id, to_doc_id, amount", alloc_id, c.cid)
+        if not a: raise HTTPException(404)
+        no = one(cur, "SELECT doc_no FROM document WHERE id=%s", a['to_doc_id'])['doc_no']
+        engine.audit(cur, c.cid, c.user['id'], 'allocation', a['from_doc_id'], 'unmatch', {'to': no, 'amount': str(a['amount'])})
     return {'ok': True}
 
 
@@ -1518,7 +1564,9 @@ class Settings(BaseModel):
 def settings(b: Settings, c: Ctx = Depends(company)):
     c.need('accounting')
     with tx() as cur:
-        cur.execute("UPDATE company SET currency_symbol=%s WHERE id=%s", (b.currency_symbol.strip()[:6], c.cid))
+        was = one(cur, "SELECT currency_symbol FROM company WHERE id=%s", c.cid)['currency_symbol']; now = b.currency_symbol.strip()[:6]
+        cur.execute("UPDATE company SET currency_symbol=%s WHERE id=%s", (now, c.cid))
+        if now != was: engine.audit(cur, c.cid, c.user['id'], 'company', c.cid, 'currency', {'from': was, 'to': now})
     return {'ok': True}
 
 
@@ -1615,7 +1663,7 @@ def _setup_gate(request: Request):
     if not ok: raise HTTPException(403, 'Wrong setup code. It is the MSB_SETUP_CODE setting on the server.')
 
 
-@app.get('/api/start/companies')
+@app.get('/api/start/companies', dependencies=[Depends(visitor)])
 def start_companies():
     """Start screen, "Open an existing company": the companies to choose from before signing in (names only)."""
     ensure_schema()
@@ -1648,7 +1696,7 @@ def start_create(b: CreateWithOwner, request: Request, response: Response):
     return {**made, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
-@app.get('/api/setup/status')
+@app.get('/api/setup/status', dependencies=[Depends(visitor)])
 def setup_status(request: Request):
     """No sign-in needed: tells the pages whether this is a brand-new system (no logins yet), so they show the setup wizard."""
     ensure_schema()
@@ -1664,7 +1712,7 @@ def setup_unlock(request: Request):
     return {'ok': True}
 
 
-@app.get('/api/setup/options')
+@app.get('/api/setup/options', dependencies=[Depends(visitor)])
 def setup_options():
     """Wizard choices (charts, business types, companies to copy a chart from). No sign-in: the wizard runs first and asks
     for the owner's sign-in only at the end."""
@@ -1760,6 +1808,7 @@ def first_run(b: FirstRun, request: Request, response: Response):
             for un, fn, role in STAFF_LOGINS:
                 staff.append((un, role, _temp_password(cur, one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,'') RETURNING id", un, fn, role)['id'])))
         user = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s", uid)
+        system_log(cur, request, u, 'setup', {'company': b.name})
         start_session(cur, request, response, uid, 'admin')
     return {**made, 'user': user, 'staff': _handout(staff)}     # the only time these passwords are shown
 
@@ -1860,7 +1909,7 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
         if b.reset_password or b.role != u['role'] or not b.active:      # new password, new role or switched off: their open sessions end
             end_sessions(cur, uid)
         pw = _temp_password(cur, uid) if b.reset_password else None
-        engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'edit', {'role': b.role, 'active': b.active, 'password_reset': b.reset_password})
+        engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'edit', {'username': u['username'], 'role': b.role, 'role_was': u['role'], 'active': b.active, 'active_was': u['active'], 'password_reset': b.reset_password})
     return {'ok': True, 'login': _handout([(u['username'], b.role, pw)])[0] if pw else None}
 
 
@@ -1899,12 +1948,13 @@ def change_my_password(b: MyPassword, request: Request, response: Response, c: C
 
 # ---------------- backup, restore, reset (owner) ----------------
 @app.get('/api/admin/backup')
-def download_backup(c: Ctx = Depends(ctx)):
+def download_backup(request: Request, c: Ctx = Depends(ctx)):
     import backup, json
-    _owner(c); _confirmed(c)
+    _owner(c); _confirmed(c); limit('backup', c.user['id'], 10, 60)
     with tx() as cur:
         data = backup.dump(cur)
         engine.audit(cur, c.cid, c.user['id'], 'system', 0, 'backup', data['summary'])
+        system_log(cur, request, c.user['username'], 'backup', data['summary'])
     name = f"msb-ledger-backup-{datetime.datetime.now().strftime('%Y-%m-%d-%H%M')}.json"
     return Response(json.dumps(data, separators=(',', ':')), media_type='application/json',
                     headers={'Content-Disposition': f'attachment; filename="{name}"', 'Cache-Control': 'no-store'})
@@ -1913,22 +1963,20 @@ def download_backup(c: Ctx = Depends(ctx)):
 @app.post('/api/admin/restore')
 async def restore_backup(request: Request, response: Response, c: Ctx = Depends(ctx)):
     import backup
-    _owner(c); _confirmed(c)
-    try:
-        data = await request.json()
-    except Exception:
-        raise Rule('This is not an MSB Ledger backup file.')
+    _owner(c); _confirmed(c); limit('restore', c.user['id'], 10, 60)
+    data = await _upload(request)
     try:
         with tx() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(724003)")
             counts = backup.load(cur, data); _drop_foreign_mfa(cur)
+            system_log(cur, request, c.user['username'], 'restore', {'backup_of': data.get('created_at'), 'summary': data.get('summary')})
     except ValueError as e:
         raise Rule(str(e))
     clear_cookie(request, response)          # restoring ends every session, this one too
     return {'ok': True, 'restored': counts, 'summary': data.get('summary'), 'created_at': data.get('created_at')}
 
 
-def _first_run_load(data, new_logins=None):
+def _first_run_load(request, data, new_logins=None):
     """Start screen on an empty system: load a backup (or the bundled sample) without signing in. Refused once any login exists."""
     import backup
     try:
@@ -1936,6 +1984,7 @@ def _first_run_load(data, new_logins=None):
             cur.execute("SELECT pg_advisory_xact_lock(724002)")
             if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
             counts = backup.load(cur, data); _drop_foreign_mfa(cur)
+            system_log(cur, request, None, 'load_backup' if new_logins is None else 'load_sample', {'backup_of': data.get('created_at'), 'summary': data.get('summary')})
             if new_logins is not None:         # the sample company: every login gets a new temporary password
                 new_logins += [(u['username'], u['role'], _temp_password(cur, u['id'])) for u in all_(cur, "SELECT id, username, role FROM app_user ORDER BY id")]
     except ValueError as e:
@@ -1947,11 +1996,7 @@ def _first_run_load(data, new_logins=None):
 async def first_run_restore(request: Request):
     """Start screen: "Open an existing company" from a backup file."""
     _setup_gate(request)                 # before reading the upload
-    try:
-        data = await request.json()
-    except Exception:
-        raise Rule('This is not an MSB Ledger backup file.')
-    return _first_run_load(data)
+    return _first_run_load(request, await _upload(request))
 
 
 @app.post('/api/setup/sample')
@@ -1964,7 +2009,7 @@ def first_run_sample(request: Request):
         data = json.load(fh)
     made = []
     for u in data['tables']['app_user']: u['password_hash'] = ''
-    done = _first_run_load(data, made)
+    done = _first_run_load(request, data, made)
     return {**done, 'logins': _handout(made)}
 
 
@@ -2042,7 +2087,7 @@ def new_pack(b: NewPack, c: Ctx = Depends(company)):
 
 @app.get('/api/audit-packs/{pid}')
 def get_pack(pid: int, c: Ctx = Depends(company)):
-    _pack_view(c)
+    _pack_view(c); limit('report', c.user['id'], 120, 1)
     with tx() as cur:
         p = _pack(cur, c, pid)
         reps = _pack_reports(cur, p)
@@ -2149,6 +2194,7 @@ def pack_file(pid: int, kind: str, c: Ctx = Depends(company)):
     import packfiles
     _pack_view(c)
     if kind not in ('pdf', 'xlsx'): raise HTTPException(404)
+    limit('file', c.user['id'], 20, 10)
     with tx() as cur:
         p = _pack(cur, c, pid)
         reps = _pack_reports(cur, p)
@@ -2310,7 +2356,9 @@ def reset_system(b: ResetIn, request: Request, response: Response, c: Ctx = Depe
     if b.confirm.strip() != 'RESET': raise Rule('Type RESET in capitals to confirm.')
     with tx() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(724003)")
+        had = {'companies': [x['name'] for x in all_(cur, "SELECT name FROM company ORDER BY id")], 'documents': one(cur, "SELECT count(*) n FROM document")['n']}
         backup.wipe(cur)                     # sessions included: nobody stays signed in
+        system_log(cur, request, c.user['username'], 'reset', had)
     clear_cookie(request, response)
     return {'ok': True}
 
@@ -2325,6 +2373,7 @@ def bank_clear(b: Clear, c: Ctx = Depends(company)):
     c.need('accounting')
     with tx() as cur:
         cur.execute("UPDATE gl_entry SET cleared_on=%s WHERE id = ANY(%s) AND company_id=%s", (b.cleared_on, b.entry_ids, c.cid))
+        engine.audit(cur, c.cid, c.user['id'], 'bank', None, 'clear' if b.cleared_on else 'unclear', {'entries': b.entry_ids, 'cleared_on': b.cleared_on})
     return {'ok': True}
 
 
@@ -2332,6 +2381,7 @@ def bank_clear(b: Clear, c: Ctx = Depends(company)):
 def copy_company(src: str, dst: str, c: Ctx = Depends(ctx)):
     """Owner only: copy items (with stock), customers and suppliers from one group company into the other."""
     if c.role != 'admin': raise HTTPException(403, 'Only the owner can copy between companies.')
+    limit('import', c.user['id'], 20, 60)
     import copy_company as cc
     with tx() as cur:
         return {k: str(v) for k, v in cc.copy_into(cur, src.upper(), dst.upper(), c.user['id']).items()}
@@ -2340,6 +2390,7 @@ def copy_company(src: str, dst: str, c: Ctx = Depends(ctx)):
 @app.post('/api/admin/reimport/{code}')
 def reimport(code: str, c: Ctx = Depends(ctx)):
     if c.role != 'admin': raise HTTPException(403, 'Only the owner can re-import.')
+    limit('import', c.user['id'], 20, 60)
     with tx() as cur:
         log = importer.run(cur, code.upper())
         engine.audit(cur, None, c.user['id'], 'company', None, 'reimport', {'company': code, **{k: str(v) for k, v in log.items()}})
@@ -2360,7 +2411,7 @@ def report(name: str, request: Request, c: Ctx = Depends(ctx)):
     # what customers owe and the profit, for every company.
     perm = {'sales-by-item': 'reports_sales', 'sales-by-customer': 'reports_sales', 'stock-value': 'reports_stock',
             'low-stock': 'stock_view', 'customer-statement': 'receipts'}.get(name, 'accounting')
-    c.need(perm)
+    c.need(perm); limit('report', c.user['id'], 120, 1)
     p = dict(request.query_params)
     scope = _scope(c, p.pop('company', None))
     if name == 'pos-shifts':

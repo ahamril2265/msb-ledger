@@ -2,7 +2,7 @@
 usage: python setup_db.py [--reset]"""
 import os, sys
 from db import tx, one
-import importer
+import importer, migrate
 from passwords import new_password, hash_password
 
 USERS = [  # username, full name, role  (each gets its own random password, printed once at the end)
@@ -23,7 +23,7 @@ def main(reset):
             cur.execute("DROP SCHEMA public CASCADE; CREATE SCHEMA public;")
         if not one(cur, "SELECT to_regclass('company') t")['t']:
             cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
-        cur.execute(open(os.path.join(os.path.dirname(__file__), 'migrations.sql')).read())
+        migrate.apply(cur)
         for code, name in [('ROCKWIN', 'Rockwin Sdn Bhd'), ('MUSTAWA', 'Mustawa Sdn Bhd')]:
             cur.execute("INSERT INTO company(code,name) VALUES (%s,%s) ON CONFLICT (code) DO NOTHING", (code, name))
         for u, n, r in USERS:

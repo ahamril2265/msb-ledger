@@ -85,6 +85,15 @@ CREATE TABLE IF NOT EXISTS known_device (
 );
 ALTER TABLE login_attempt ADD COLUMN IF NOT EXISTS device text NOT NULL DEFAULT '';
 
+-- Resets, restores and backups. Never wiped, never in a backup, so a reset can't erase the record that it happened
+CREATE TABLE IF NOT EXISTS system_log (
+  id bigserial PRIMARY KEY, at timestamptz NOT NULL DEFAULT now(), username text, ip text, action text NOT NULL, detail jsonb NOT NULL DEFAULT '{}'
+);
+-- Requests per person or address in the current time window (main.py, limit)
+CREATE TABLE IF NOT EXISTS rate_limit (key text PRIMARY KEY, started timestamptz NOT NULL, n int NOT NULL);
+-- Which migrations.sql was applied last (migrate.py)
+CREATE TABLE IF NOT EXISTS schema_version (hash text NOT NULL, applied_at timestamptz NOT NULL DEFAULT now());
+
 -- Two-step sign-in (mfa.py): the app's secret itself is never stored, only the random part it is worked out from
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_on boolean NOT NULL DEFAULT false;
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_nonce text;

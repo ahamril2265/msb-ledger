@@ -9,6 +9,8 @@ from psycopg.types.json import Jsonb
 
 FORMAT = 'msb-ledger-backup'
 NOT_KEPT = {'user_session', 'known_device'}          # open sign-ins and remembered browsers are never written to a backup, nor read from one
+# about this server rather than the books: neither wiped by a reset or restore, nor part of a backup
+KEPT_HERE = {'login_attempt', 'system_log', 'rate_limit', 'schema_version'}
 VERSION = 1
 
 
@@ -44,7 +46,7 @@ def _json(v):
 def dump(cur):
     out = {'format': FORMAT, 'version': VERSION, 'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'tables': {}}
     for t in tables(cur):
-        if t in NOT_KEPT: continue
+        if t in NOT_KEPT | KEPT_HERE: continue
         out['tables'][t] = [{k: _json(v) for k, v in r.items()} for r in cur.execute(f'SELECT * FROM "{t}" ORDER BY 1').fetchall()]
     out['summary'] = {
         'companies': [r['name'] for r in out['tables'].get('company', [])],
@@ -55,8 +57,17 @@ def dump(cur):
 
 
 def wipe(cur):
-    names = tables(cur)
-    cur.execute('TRUNCATE ' + ', '.join(f'"{t}"' for t in names) + ' RESTART IDENTITY CASCADE')
+    names = [t for t in tables(cur) if t not in KEPT_HERE]
+    cur.execute('TRUNCATE ' + ', '.join(f'"{t}"' for t in names) + ' CASCADE')
+    for t, c, seq in _serials(cur):          # (RESTART IDENTITY would need the owner's database login)
+        if t in names: cur.execute("SELECT setval(%s, 1, false)", (seq,))
+
+
+def _serials(cur):
+    """(table, column, sequence) of every numbered column, read in a way that also works for a login that doesn't own the tables."""
+    return [(r['t'], r['c'], r['seq']) for r in cur.execute("""SELECT k.relname t, a.attname c, pg_get_serial_sequence(quote_ident(k.relname), a.attname) seq
+        FROM pg_class k JOIN pg_attribute a ON a.attrelid=k.oid AND a.attnum > 0 AND NOT a.attisdropped
+        WHERE k.relnamespace='public'::regnamespace AND k.relkind='r' AND pg_get_serial_sequence(quote_ident(k.relname), a.attname) IS NOT NULL""").fetchall()]
 
 
 def load(cur, data):
@@ -72,7 +83,7 @@ def load(cur, data):
     counts = {}
     for t in order:
         rows = data['tables'].get(t) or []
-        if not rows or t in NOT_KEPT: continue
+        if not rows or t in NOT_KEPT | KEPT_HERE: continue
         cols_db = {r['column_name']: r['data_type'] for r in cur.execute(
             "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema='public' AND table_name=%s", (t,)).fetchall()}
         cols = [c for c in rows[0] if c in cols_db]          # a backup from an older version may lack newer columns (they get defaults)
@@ -87,10 +98,8 @@ def load(cur, data):
             cur.executemany(f'UPDATE "{t}" SET "{c}"=%s WHERE "{pk}"=%s', [(r[c], r[pk]) for r in rows if r.get(c) is not None])
         counts[t] = len(rows)
     # serial ids continue after the restored rows
-    for r in cur.execute("""SELECT table_name, column_name FROM information_schema.columns
-                            WHERE table_schema='public' AND column_default LIKE 'nextval(%%'""").fetchall():
-        cur.execute(f"""SELECT setval(pg_get_serial_sequence('"{r['table_name']}"', '{r['column_name']}'),
-                        coalesce((SELECT max("{r['column_name']}") FROM "{r['table_name']}"), 0) + 1, false)""")
+    for t, c, seq in _serials(cur):
+        if t not in KEPT_HERE: cur.execute(f'SELECT setval(%s, coalesce((SELECT max("{c}") FROM "{t}"), 0) + 1, false)', (seq,))
     return counts
 
 

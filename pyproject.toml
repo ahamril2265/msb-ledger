@@ -9,6 +9,7 @@ dependencies = [
     "psycopg[binary]>=3.1",
     "bcrypt>=4",
     "zxcvbn>=4.4",
+    "certifi",
     "reportlab>=4",
     "openpyxl>=3.1",
 ]
