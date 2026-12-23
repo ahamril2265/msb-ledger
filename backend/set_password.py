@@ -5,9 +5,8 @@ usage:  python set_password.py <username>              (asks for the new passwor
 Each change ends that login's open sessions and is written to the audit trail.
 Against Neon: set DATABASE_URL first."""
 import getpass, os, sys
-import bcrypt
 from db import tx, one, all_
-import engine
+import engine, passwords
 
 if __name__ == '__main__':
     args = sys.argv[1:]
@@ -28,9 +27,10 @@ if __name__ == '__main__':
             what, said = 'mfa_reset', f'Two-step sign-in is off for {name}.'
         else:
             pw = getpass.getpass('New password: ')
-            if len(pw) < 8 or pw != getpass.getpass('Again: '):
-                sys.exit('Passwords must match and be at least 8 characters.')
-            cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(), u['id']))
+            bad = passwords.problem(pw, name)
+            if bad: sys.exit(bad)
+            if pw != getpass.getpass('Again: '): sys.exit('The two passwords are different.')
+            cur.execute("UPDATE app_user SET password_hash=%s, must_change=false, password_expires=NULL WHERE id=%s", (passwords.hash_password(pw), u['id']))
             what, said = 'password_reset', f'Password changed for {name}.'
         cur.execute("DELETE FROM user_session WHERE user_id=%s", (u['id'],))
         engine.audit(cur, None, None, 'user', u['id'], what, {'by': 'set_password.py'})

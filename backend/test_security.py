@@ -97,6 +97,83 @@ def each_role_sees_its_own():
     check('no public API documentation, and unknown API addresses say 404', rs == [404] * 4, rs)
 
 
+def passwords_and_guessing():
+    """M1, M3, M4 (and L1): temporary passwords, password rules, waits that grow, and equal time for every refusal."""
+    import passwords, statistics, time
+    L = lambda u, p, **h: c.post('/api/login', json={'username': u, 'password': p}, headers=h or None)
+    good = 'violet kettle marching 9'
+    r = c.post('/api/users', headers=O, json={'username': 'newbie', 'full_name': 'Zainab Omar', 'role': 'bookkeeper'}); tmp = r.json()['login']['password']; uid = r.json()['id']
+    r2 = c.post('/api/users', headers=O, json={'username': 'newbie2', 'full_name': 'N', 'role': 'sales'})
+    check('a new login gets a random temporary password, different each time', len(tmp) == 14 and tmp != r2.json()['login']['password'], r.text[:80])
+    h = kit.bearer(kit.token(L('newbie', tmp)))
+    m = c.get('/api/me', headers=h).json()
+    check('signing in with it only asks for a new password', m['password_change'] and not m['companies'] and not m['permissions'], m)
+    routes = [(k, p) for p, ms in main.app.openapi()['paths'].items() if p.startswith('/api/') for k in ms]
+    import re
+    free = {(k, p) for k, p in routes if (k, p) not in PUBLIC | {('get', '/api/me'), ('put', '/api/me/password')} and
+            c.request(k, re.sub(r'\\{[^}]+\\}', '1', p), headers=h, json={} if k != 'get' else None).status_code != 403}
+    check('...every other request is refused until then', not free, free)
+    put = lambda new, cur=tmp, hh=h: c.put('/api/me/password', headers=hh, json={'current': cur, 'new': new})
+    bad = {'short': 'Ab3$xyz', 'common': 'password1234', 'keyboard': 'qwertyuiop12', 'repeated': 'aaaaaaaaaaaaaa', 'has the username': 'my-Newbie-kettle-77', 'own name': 'zainabomar123', 'company name': 'mustawa12345', 'the same': tmp}
+    rs = {n: put(p).status_code for n, p in bad.items()}
+    check('weak passwords are refused', set(rs.values()) == {400}, rs)
+    r = put(good); h2 = kit.bearer(kit.token(r))
+    check('after choosing one, everything their role allows works', r.status_code == 200 and c.get('/api/me', headers=h2).json()['companies'] and not c.get('/api/me', headers=h2).json()['password_change'], r.text)
+    check('...and the temporary password is dead', L('newbie', tmp).status_code == 401)
+    long_ = 'a long passphrase with many words in it, ' * 3 + 'end one'
+    r = put(long_, good, h2); h2 = kit.bearer(kit.token(r))
+    check('a 130-character passphrase works', r.status_code == 200 and L('newbie', long_).status_code == 200, r.text)
+    check('...to its very last character', L('newbie', long_[:-1] + 'X').status_code == 401)
+    r = c.put(f'/api/users/{uid}', headers=O, json={'full_name': 'Zainab Omar', 'role': 'bookkeeper', 'active': True, 'reset_password': True}); tmp = r.json()['login']['password']
+    check('the owner resetting it signs them out and gives a new temporary one', c.get('/api/me', headers=h2).status_code == 401 and L('newbie', long_).status_code == 401)
+    with tx() as cur:
+        left = one(cur, "SELECT extract(epoch FROM password_expires - now()) / 3600 h FROM app_user WHERE id=%s", uid)['h']
+        cur.execute("UPDATE app_user SET password_expires = now() - interval '1 second' WHERE id=%s", (uid,))
+    r = L('newbie', tmp)
+    check('a temporary password expires after 24 hours', 23.9 < left <= 24 and r.status_code == 403 and 'expired' in r.json()['detail'] and not kit.token(r), (left, r.text))
+    with tx() as cur: cur.execute("UPDATE app_user SET password_hash=%s, must_change=false, password_expires=NULL WHERE id=%s", (kit.hash_of('password1'), uid))
+    h = kit.bearer(kit.token(L('newbie', 'password1')))
+    check('someone still on an old weak password must choose a better one at sign-in', c.get('/api/me', headers=h).json()['password_change'] and c.get('/api/customers', headers=h).status_code == 403)
+    with tx() as cur: cur.execute("DELETE FROM login_attempt"); cur.execute("DELETE FROM app_user WHERE username='newbie2'")
+    # equal work and equal words for every refusal
+    n = []; real = passwords.bcrypt.checkpw
+    passwords.bcrypt.checkpw = lambda *a: (n.append(1), real(*a))[1]
+    with tx() as cur: cur.execute("UPDATE app_user SET active=false WHERE username='store'")
+    say = {}
+    for u in ('books', 'store', 'nobody-here'): n.clear(); r = L(u, 'wrong'); say[u] = (len(n), r.status_code, r.text)
+    passwords.bcrypt.checkpw = real
+    check('wrong password, switched-off login and unknown login: same check, same answer', len(set(say.values())) == 1 and say['books'][0] == 1, say)
+    with tx() as cur: cur.execute("UPDATE app_user SET active=true, password_hash=%s WHERE username IN ('store','books')", (passwords.hash_password(kit.PW),))
+    t = {u: [] for u in ('books', 'nobody-here')}
+    for _ in range(4):
+        for u in t:
+            with tx() as cur: cur.execute("DELETE FROM login_attempt")
+            a = time.perf_counter(); L(u, 'wrong'); t[u].append(time.perf_counter() - a)
+    a, b = (statistics.median(t[u]) for u in t)
+    check('...and about the same time', 0.6 < a / b < 1.6, f'{a:.3f}s vs {b:.3f}s')
+    # growing waits
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+    seen = []
+    for i in range(12):
+        r = L('books', 'wrong'); seen.append(r.status_code)
+        if r.status_code == 429:
+            with tx() as cur: seen[-1] = r.json()['detail'].split('Wait ')[1].split(' and')[0]; cur.execute("UPDATE login_attempt SET at = at - interval '15 minutes 1 second'")
+    check('waits grow with each further miss', seen[:7] == [401] * 5 + ['30 seconds', 401] and [x for x in seen if x != 401] == ['30 seconds', '1 minute', '2 minutes', '4 minutes'], seen)
+    with tx() as cur:
+        cur.execute("DELETE FROM login_attempt"); cur.execute("INSERT INTO login_attempt(username, ip, ok) SELECT 'books', 'x', false FROM generate_series(1, 40)")
+    r = L('books', kit.PW); check('...to 15 minutes at most', r.status_code == 429 and '15 minutes' in r.text, r.text)
+    # the real user's own browser is not held up by someone else's guesses
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+    ck = next(x.split(';')[0] for x in L('books', kit.PW).headers.get_list('set-cookie') if x.startswith('msb_device='))
+    for _ in range(6): r = L('books', 'wrong')
+    check('while a stranger is made to wait, the browser they normally use still signs in', r.status_code == 429 and L('books', kit.PW, Cookie=ck).status_code == 200)
+    check('...which does not reset the stranger', L('books', 'wrong').status_code == 429)
+    check("...nor does that browser get around the limit for anyone else's login", [L('counter', 'wrong', Cookie=ck).status_code for _ in range(6)][-1] == 429 and L('counter', kit.PW, Cookie=ck).status_code == 429)
+    check('...and it is limited itself', [L('books', 'wrong', Cookie=ck).status_code for _ in range(6)] == [401] * 5 + [429])
+    check('odd input is a plain refusal, not a crash', [L('a\0b' * 50, 'x').status_code, L('nobody', 'x' * 5000).status_code, L('nobody', 'a\0b').status_code] == [401] * 3)
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+
+
 def two_step():
     """H5: codes from an authenticator app, recovery codes, and asking again before whole-system actions."""
     import mfa, time
@@ -105,7 +182,7 @@ def two_step():
     check('codes match the RFC 6238 test values', [mfa.code_at(k, t // 30, 8) for t in (59, 1111111109, 1234567890, 20000000000)] == ['94287082', '07081804', '89005924', '65353130'])
     con = lambda: c.post('/api/me/confirm', headers=O, json={'password': kit.PW, 'code': kit.code('owner')})
     con()
-    r = c.post('/api/users', headers=O, json={'username': 'second', 'full_name': 'Second Owner', 'role': 'admin', 'password': kit.PW})
+    r = kit.add_login(c, O, 'second', 'admin', 'Second Owner')
     check('a second owner login is made', r.status_code == 200, r.text)
     # an owner without it can do nothing but set it up
     r = c.post('/api/login', json={'username': 'second', 'password': kit.PW}); h = kit.bearer(kit.token(r))
@@ -156,9 +233,9 @@ def two_step():
     uid = {u['username']: u['id'] for u in c.get('/api/users', headers=O).json()['users']}
     acts = {'backup': ('get', '/api/admin/backup', None), 'restore': ('post', '/api/admin/restore', {}), 'reset': ('post', '/api/admin/reset', {'confirm': 'RESET'}),
             'delete company': ('post', '/api/company/delete', {'confirm_name': 'x'}), 'reset two-step': ('post', f"/api/users/{uid['second']}/mfa-reset", None),
-            'new owner': ('post', '/api/users', {'username': 'third', 'full_name': 'T', 'role': 'admin', 'password': kit.PW}),
+            'new owner': ('post', '/api/users', {'username': 'third', 'full_name': 'T', 'role': 'admin'}),
             'promote to owner': ('put', f"/api/users/{uid['store']}", {'full_name': 'S', 'role': 'admin', 'active': True}),
-            "another owner's password": ('put', f"/api/users/{uid['second']}", {'full_name': 'S', 'role': 'admin', 'active': True, 'password': 'Other-pass-1'}),
+            "another owner's password": ('put', f"/api/users/{uid['second']}", {'full_name': 'S', 'role': 'admin', 'active': True, 'reset_password': True}),
             'demote an owner': ('put', f"/api/users/{uid['second']}", {'full_name': 'S', 'role': 'sales', 'active': True})}
     cid = str(c.get('/api/me', headers=O).json()['companies'][0]['id'])
     go = lambda n: c.request(acts[n][0], acts[n][1], headers={**O, 'X-Company': cid}, json=acts[n][2]).status_code
@@ -214,7 +291,7 @@ def old_sessions():
     check('a backup from another server makes the owner set it up again', c.get('/api/me', headers=h).json()['mfa']['setup_needed'])
     kit.enrol('owner'); O = kit.sign_in(c, 'owner'); old_owner = O
     check('reset works', c.post('/api/admin/reset', headers=O, json={'confirm': 'RESET'}).status_code == 200)
-    r = c.post('/api/setup/first', json={'name': 'New Owner Co', 'owner_username': 'newboss', 'owner_password': 'Different-pass-9'})
+    r = c.post('/api/setup/first', json={'name': 'New Owner Co', 'owner_username': 'newboss', 'owner_password': 'Different-lorry-9'})
     check('a new owner sets the system up', r.status_code == 200, r.text)
     check("the previous owner's session does not work on the new system", c.get('/api/me', headers=old_owner).status_code == 401)
 
@@ -225,7 +302,7 @@ try:
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
     O = kit.sign_in(c, 'owner')
-    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, two_step, old_sessions): t()
+    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, passwords_and_guessing, two_step, old_sessions): t()
 finally:
     for n, ok, d in R: print(('  ok   ' if ok else '  FAIL ') + n + (f'\n         -> {d}' if d else ''))
     print(f'{sum(o for _, o, _ in R)}/{len(R)} passed, {sum(not o for _, o, _ in R)} failed')

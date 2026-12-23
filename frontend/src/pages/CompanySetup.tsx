@@ -8,7 +8,7 @@ import {
   IconBuildingSkyscraper, IconBuildingStore, IconCheck, IconDoorEnter, IconFileSpreadsheet, IconCalendar, IconListDetails,
   IconScale, IconSend, IconTruck, IconTool, IconBuildingFactory2, IconBackhoe, IconBriefcase, IconUserShield,
 } from '@tabler/icons-react'
-import { api, ok } from '../api'
+import { api, ok, MIN_PASSWORD, PASSWORD_HINT } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
 import { CodeInput } from '../components/TwoStep'
 import LoginSheet, { type NewLogin } from '../components/LoginSheet'
@@ -79,7 +79,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
     () => '',
     () => !f.currency_symbol.trim() ? 'Enter a currency symbol, for example B$.' : '',
     ...(firstRun ? [() => !/^[a-z0-9._-]{3,30}$/.test(f.owner_username.trim().toLowerCase()) ? 'Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.'
-      : f.owner_password.length < 8 ? 'Password: at least 8 characters.' : f.owner_password !== f.owner_password2 ? 'The two passwords are different.' : ''] : []),
+      : f.owner_password.length < MIN_PASSWORD ? 'Password: at least 12 characters.' : f.owner_password !== f.owner_password2 ? 'The two passwords are different.' : ''] : []),
     ...(ownerSignIn ? [() => !f.owner_username.trim() || !f.owner_password || !f.owner_code.trim() ? "Enter the owner's username, password and code." : ''] : []),
   ]
   const next = () => { const e = checks[step]?.() || ''; if (e) return setErr(e); setErr(''); setStep(s => s + 1) }
@@ -242,10 +242,10 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
         <Stack maw={420}>
           <TextInput label="Your name" placeholder="Business Owner" value={f.owner_full_name} onChange={e => set({ owner_full_name: e.currentTarget.value })} />
           <TextInput label="Username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" description="No spaces. Not case sensitive." />
-          <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="new-password" description="At least 8 characters." />
+          <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="new-password" description={PASSWORD_HINT} />
           <PasswordInput label="Confirm password" required value={f.owner_password2} onChange={e => set({ owner_password2: e.currentTarget.value })} autoComplete="new-password" />
           <Checkbox checked={f.staff_logins} onChange={e => set({ staff_logins: e.currentTarget.checked })} label="Also create a login for each staff role"
-            description="books, counter, store (office), ali and siti (field sales), till1 (POS till). Each gets its own random password, shown once when setup finishes." />
+            description="books, counter, store (office), ali and siti (field sales), till1 (POS till). Each gets its own temporary password, shown once when setup finishes; it works for 24 hours and they choose their own at the first sign-in." />
         </Stack>
       </Page>) }] : []),
     ...(ownerSignIn ? [{ label: 'Owner sign-in', page: (

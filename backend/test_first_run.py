@@ -15,7 +15,7 @@ try:
     R = []
     def check(name, cond, detail=''): R.append((name, bool(cond), '' if cond else str(detail)[:300]))
     body = {'name': 'Kedai Contoh Sdn Bhd', 'chart_method': 'industry', 'industry': 'retail', 'owner_username': 'Boss', 'owner_full_name': 'Hajah Boss',
-            'owner_password': 'Str0ng-pass', 'staff_logins': True, 'first_period': '2026-12-01'}
+            'owner_password': 'Str0ng-lorry-pass', 'staff_logins': True, 'first_period': '2026-12-01'}
     check('empty system reports first run', c.get('/api/setup/status').json() == {'first_run': True, 'code_needed': True})
     # ---- setup code: nobody can take over an empty system without it ----
     first3 = [('/api/setup/first', body), ('/api/setup/restore', {'x': 1}), ('/api/setup/sample', {}), ('/api/setup/unlock', {})]
@@ -39,7 +39,7 @@ try:
     check('setup options open without signing in on a first run', c.get('/api/setup/options').status_code == 200)
     check('nobody can sign in yet', c.post('/api/login', json={'username': 'owner', 'password': kit.PW}).status_code == 401)
     for patch, why in [({'owner_username': 'a b'}, 'username with a space'), ({'owner_username': 'ab'}, 'username too short'),
-                       ({'owner_password': 'short'}, 'password under 8'), ({'owner_password': 'boss'.ljust(8, 'x'), 'owner_username': 'bossxxxx'}, 'password = username'),
+                       ({'owner_password': 'short'}, 'password under 12'), ({'owner_password': 'boss'.ljust(8, 'x'), 'owner_username': 'bossxxxx'}, 'password = username'),
                        ({'owner_username': 'till1'}, 'username taken by a sample staff login'), ({'name': ''}, 'no company name'),
                        ({'accounting_method': 'cash'}, 'cash accounting')]:
         r = c.post('/api/setup/first', json={**body, **patch})
@@ -54,7 +54,7 @@ try:
     check('...and each one works on its page', all(c.post('/api/login', json={'username': x['username'], 'password': x['password'], 'portal': x['page'][1:]}).status_code == 200 for x in made))
     kit.set_passwords(*[x['username'] for x in made])
     check('until two-step sign-in is on, the owner can do nothing else', c.get('/api/users', headers=H).status_code == 403 and c.get('/api/me', headers=H).json()['mfa']['setup_needed'])
-    kit.enrol('boss'); H = kit.sign_in(c, 'boss', 'Str0ng-pass')
+    kit.enrol('boss'); H = kit.sign_in(c, 'boss', 'Str0ng-lorry-pass')
     with tx() as cur: cur.execute("UPDATE app_user SET password_hash=%s WHERE username='books'", (kit.hash_of('demo123'),))
     r0 = c.post('/api/login', json={'username': 'books', 'password': 'demo123'})
     check('a login still on the old sample password is refused and told why', r0.status_code == 401 and 'old sample password' in r0.json()['detail'], r0.text)
@@ -71,11 +71,11 @@ try:
     check('create from the start screen: wrong owner password refused', c.post('/api/start/create', json={**nb, 'owner_username': 'boss', 'owner_password': 'nope-nope'}).status_code == 401)
     check('create from the start screen: non-owner refused', c.post('/api/start/create', json={**nb, 'owner_username': 'books', 'owner_password': kit.PW}).status_code == 403)
     check('nothing created by refused attempts', len(c.get('/api/start/companies').json()) == 1)
-    r = c.post('/api/start/create', json={**nb, 'owner_username': 'BOSS', 'owner_password': 'Str0ng-pass', 'owner_code': kit.code('boss')})
+    r = c.post('/api/start/create', json={**nb, 'owner_username': 'BOSS', 'owner_password': 'Str0ng-lorry-pass', 'owner_code': kit.code('boss')})
     check('owner signs in at the end and the company is created', r.status_code == 200 and kit.token(r) and r.json()['user']['username'] == 'boss', r.text)
     check('...and it appears on the start screen list', 'Cawangan Dua Sdn Bhd' in [x['name'] for x in c.get('/api/start/companies').json()])
-    check('bad company details refused even with the right owner', c.post('/api/start/create', json={'name': '', 'owner_username': 'boss', 'owner_password': 'Str0ng-pass', 'owner_code': kit.code('boss')}).status_code == 400)
-    check('owner signs in with the chosen password', c.post('/api/login', json={'username': 'BOSS', 'password': 'Str0ng-pass', 'portal': 'admin'}).status_code == 200)
+    check('bad company details refused even with the right owner', c.post('/api/start/create', json={'name': '', 'owner_username': 'boss', 'owner_password': 'Str0ng-lorry-pass', 'owner_code': kit.code('boss')}).status_code == 400)
+    check('owner signs in with the chosen password', c.post('/api/login', json={'username': 'BOSS', 'password': 'Str0ng-lorry-pass', 'portal': 'admin'}).status_code == 200)
     check('wrong password refused', c.post('/api/login', json={'username': 'boss', 'password': kit.PW}).status_code == 401)
     check('sample staff logins work on their pages', all(c.post('/api/login', json={'username': u, 'password': kit.PW, 'portal': p}).status_code == 200
                                                        for u, p in [('books', 'admin'), ('ali', 'sales'), ('till1', 'pos')]))
@@ -83,38 +83,37 @@ try:
     # ---- employee logins ----
     hb = kit.sign_in(c, 'books', kit.PW)
     check('only the owner sees the logins list', c.get('/api/users', headers=H).status_code == 200 and c.get('/api/users', headers=hb).status_code == 403)
-    r = c.post('/api/users', headers=H, json={'username': 'Aminah', 'full_name': 'Aminah (Cashier)', 'role': 'cashier', 'password': 'Till-pass-1'})
+    r = c.post('/api/users', headers=H, json={'username': 'Aminah', 'full_name': 'Aminah (Cashier)', 'role': 'cashier'}); kit.set_passwords('aminah')
     check('owner creates a cashier login', r.status_code == 200, r.text); aid = r.json()['id']
-    check('new cashier signs in at the till', c.post('/api/login', json={'username': 'aminah', 'password': 'Till-pass-1', 'portal': 'pos'}).status_code == 200)
-    check('...but not at the office', c.post('/api/login', json={'username': 'aminah', 'password': 'Till-pass-1', 'portal': 'admin'}).status_code == 403)
-    for ubody, why in [({'username': 'aminah', 'full_name': 'X', 'role': 'sales', 'password': 'Another-1'}, 'duplicate username'),
-                      ({'username': 'x y', 'full_name': 'X', 'role': 'sales', 'password': 'Another-1'}, 'space in username'),
-                      ({'username': 'newone', 'full_name': 'X', 'role': 'sales', 'password': 'short'}, 'short password'),
-                      ({'username': 'newone', 'full_name': 'X', 'role': 'king', 'password': 'Another-1'}, 'unknown role'),
-                      ({'username': 'newone', 'full_name': ' ', 'role': 'sales', 'password': 'Another-1'}, 'no name')]:
+    check('new cashier signs in at the till', c.post('/api/login', json={'username': 'aminah', 'password': kit.PW, 'portal': 'pos'}).status_code == 200)
+    check('...but not at the office', c.post('/api/login', json={'username': 'aminah', 'password': kit.PW, 'portal': 'admin'}).status_code == 403)
+    for ubody, why in [({'username': 'aminah', 'full_name': 'X', 'role': 'sales'}, 'duplicate username'),
+                      ({'username': 'x y', 'full_name': 'X', 'role': 'sales'}, 'space in username'),
+                      ({'username': 'newone', 'full_name': 'X', 'role': 'king'}, 'unknown role'),
+                      ({'username': 'newone', 'full_name': ' ', 'role': 'sales'}, 'no name')]:
         check(f'login refused: {why}', c.post('/api/users', headers=H, json=ubody).status_code == 400)
-    check('bookkeeper cannot create logins', c.post('/api/users', headers=hb, json={'username': 'sneaky', 'full_name': 'S', 'role': 'admin', 'password': 'Sneaky-pass'}).status_code == 403)
-    r = c.put(f'/api/users/{aid}', headers=H, json={'full_name': 'Aminah', 'role': 'sales', 'active': True, 'password': 'New-pass-22'})
-    check('owner changes role and resets password', r.status_code == 200 and c.post('/api/login', json={'username': 'aminah', 'password': 'New-pass-22', 'portal': 'admin'}).status_code == 200, r.text)
-    ta = kit.token(c.post('/api/login', json={'username': 'aminah', 'password': 'New-pass-22'}))
+    check('bookkeeper cannot create logins', c.post('/api/users', headers=hb, json={'username': 'sneaky', 'full_name': 'S', 'role': 'admin'}).status_code == 403)
+    r = c.put(f'/api/users/{aid}', headers=H, json={'full_name': 'Aminah', 'role': 'sales', 'active': True, 'reset_password': True}); kit.set_passwords('aminah')
+    check('owner changes role and resets password', r.status_code == 200 and c.post('/api/login', json={'username': 'aminah', 'password': kit.PW, 'portal': 'admin'}).status_code == 200, r.text)
+    ta = kit.token(c.post('/api/login', json={'username': 'aminah', 'password': kit.PW}))
     c.put(f'/api/users/{aid}', headers=H, json={'full_name': 'Aminah', 'role': 'sales', 'active': False})
-    check('switched-off login cannot sign in', c.post('/api/login', json={'username': 'aminah', 'password': 'New-pass-22'}).status_code == 401)
+    check('switched-off login cannot sign in', c.post('/api/login', json={'username': 'aminah', 'password': kit.PW}).status_code == 401)
     check('...and an open session stops working', c.get('/api/me', headers=kit.bearer(ta)).status_code == 401)
     oid = me['user']['id']
     check("owner can't demote or switch off themselves", c.put(f'/api/users/{oid}', headers=H, json={'full_name': 'B', 'role': 'sales', 'active': True}).status_code == 400
           and c.put(f'/api/users/{oid}', headers=H, json={'full_name': 'B', 'role': 'admin', 'active': False}).status_code == 400)
-    r2 = c.post('/api/users', headers=H, json={'username': 'partner', 'full_name': 'Partner', 'role': 'admin', 'password': 'Partner-pass'})
-    kit.enrol('partner'); hp = kit.sign_in(c, 'partner', 'Partner-pass')
+    r2 = kit.add_login(c, H, 'partner', 'admin', 'Partner')
+    kit.enrol('partner'); hp = kit.sign_in(c, 'partner', kit.PW)
     check('second owner can switch off the first owner', c.put(f'/api/users/{oid}', headers=hp, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': False}).status_code == 200)
     check('...but not leave no active owner at all', c.put(f"/api/users/{r2.json()['id']}", headers=hp, json={'full_name': 'Partner', 'role': 'admin', 'active': False}).status_code == 400)
     c.put(f'/api/users/{oid}', headers=hp, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': True})
     check("switching a login back on does not revive its old session", c.get('/api/me', headers=H).status_code == 401)
-    H = kit.sign_in(c, 'boss', 'Str0ng-pass')
+    H = kit.sign_in(c, 'boss', 'Str0ng-lorry-pass')
     # ---- own password ----
-    check('change own password needs the current one', c.put('/api/me/password', headers=hb, json={'current': 'wrong', 'new': 'Books-new-1'}).status_code == 400)
-    check('change own password', c.put('/api/me/password', headers=hb, json={'current': kit.PW, 'new': 'Books-new-1'}).status_code == 200
-          and c.post('/api/login', json={'username': 'books', 'password': 'Books-new-1'}).status_code == 200)
-    hb = kit.sign_in(c, 'books', 'Books-new-1')   # old session ended by the change
+    check('change own password needs the current one', c.put('/api/me/password', headers=hb, json={'current': 'wrong', 'new': 'Green-new-lorry-1'}).status_code == 400)
+    check('change own password', c.put('/api/me/password', headers=hb, json={'current': kit.PW, 'new': 'Green-new-lorry-1'}).status_code == 200
+          and c.post('/api/login', json={'username': 'books', 'password': 'Green-new-lorry-1'}).status_code == 200)
+    hb = kit.sign_in(c, 'books', 'Green-new-lorry-1')   # old session ended by the change
     # ---- backup, restore, reset ----
     hc = {**H, 'X-Company': str(me['companies'][0]['id'])}
     cust = c.post('/api/customers', headers=hc, json={'code': 'C1', 'name': 'Backup Customer'}).json()['id']
@@ -138,7 +137,7 @@ try:
         later = cur.execute("SELECT count(*) n FROM customer WHERE code='C2'").fetchone()['n']
     check('every table has exactly the backed-up rows', before == after, {t: (before[t], after[t]) for t in before if before[t] != after[t]})
     check('things made after the backup are gone', later == 0)
-    H2 = kit.sign_in(c, 'boss', 'Str0ng-pass')
+    H2 = kit.sign_in(c, 'boss', 'Str0ng-lorry-pass')
     hc2 = {**H2, 'X-Company': str(me['companies'][0]['id'])}
     check('restored invoice still there and books balance', any(d['doc_no'] == inv.json()['doc_no'] for d in c.get('/api/documents?type=IV', headers=hc2).json())
           and (lambda tb: abs(float(tb['total_debit']) - float(tb['total_credit'])) < 0.005)(c.get('/api/reports/trial-balance', headers=hc2).json()))
@@ -151,9 +150,9 @@ try:
     check('after a reset nobody is signed in', c.get('/api/me', headers=H2).status_code == 401)
     r = c.post('/api/setup/first', json=body)
     check('first-time setup works again after a reset', r.status_code == 200, r.text)
-    kit.enrol('boss'); H = kit.sign_in(c, 'boss', 'Str0ng-pass')
+    kit.enrol('boss'); H = kit.sign_in(c, 'boss', 'Str0ng-lorry-pass')
     r = c.post('/api/admin/restore', headers=H, json=bk)
-    check('a backup restores onto a freshly set-up system', r.status_code == 200 and c.post('/api/login', json={'username': 'books', 'password': 'Books-new-1'}).status_code == 200, r.text[:200])
+    check('a backup restores onto a freshly set-up system', r.status_code == 200 and c.post('/api/login', json={'username': 'books', 'password': 'Green-new-lorry-1'}).status_code == 200, r.text[:200])
     # ---- start screen: sample company and opening a backup without signing in ----
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     check('start screen tests begin from an empty system', c.get('/api/setup/status').json()['first_run'])
@@ -194,7 +193,7 @@ try:
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     check('open an existing company: junk refused', c.post('/api/setup/restore', json={'x': 1}).status_code == 400)
     r = c.post('/api/setup/restore', json=bk)
-    check('open an existing company from a backup file', r.status_code == 200 and c.post('/api/login', json={'username': 'boss', 'password': 'Str0ng-pass'}).status_code == 200, r.text[:200])
+    check('open an existing company from a backup file', r.status_code == 200 and c.post('/api/login', json={'username': 'boss', 'password': 'Str0ng-lorry-pass'}).status_code == 200, r.text[:200])
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
     # without sample staff
     with tx() as cur: cur.execute("TRUNCATE app_user, company, account, audit_log RESTART IDENTITY CASCADE")
@@ -202,11 +201,11 @@ try:
     check('without sample staff only the owner login exists', r.status_code == 200 and c.post('/api/login', json={'username': 'books', 'password': kit.PW}).status_code == 401, r.text)
     kit.enrol('boss')
     # ---- security fixes ----
-    H = kit.sign_in(c, 'boss', 'Str0ng-pass')
+    H = kit.sign_in(c, 'boss', 'Str0ng-lorry-pass')
     cid0 = str(c.get('/api/me', headers=H).json()['companies'][0]['id'])
     for u, role in (('cash2', 'cashier'), ('field2', 'field_sales'), ('count2', 'sales'), ('book2', 'bookkeeper')):
-        c.post('/api/users', headers=H, json={'username': u, 'full_name': u, 'role': role, 'password': 'Staff-pass-1'})
-    tk = lambda u, pw='Staff-pass-1': kit.token(c.post('/api/login', json={'username': u, 'password': pw}))
+        kit.add_login(c, H, u, role)
+    tk = lambda u, pw=kit.PW: kit.token(c.post('/api/login', json={'username': u, 'password': pw}))
     hh = lambda t: {**kit.bearer(t), 'X-Company': cid0}
     check('cashier cannot read the chart of accounts', c.get('/api/accounts', headers=hh(tk('cash2'))).status_code == 403)
     check('field salesperson cannot read the chart of accounts', c.get('/api/accounts', headers=hh(tk('field2'))).status_code == 403)
@@ -215,34 +214,34 @@ try:
     check('bookkeeper still sees balances', all('balance' in a for a in a_bk))
     # failed sign-in limit
     codes = [c.post('/api/login', json={'username': 'count2', 'password': f'guess-{i}'}).status_code for i in range(5)]
-    r = c.post('/api/login', json={'username': 'count2', 'password': 'Staff-pass-1'})
-    check('5 wrong passwords lock that login, even against the right one', codes == [401] * 5 and r.status_code == 429 and 'minute' in r.json()['detail'], (codes, r.text))
-    check('other logins are not affected', c.post('/api/login', json={'username': 'book2', 'password': 'Staff-pass-1'}).status_code == 200)
-    with tx() as cur: cur.execute("UPDATE login_attempt SET at = at - interval '16 minutes' WHERE username='count2'")
-    check('the lock lifts after 15 minutes', c.post('/api/login', json={'username': 'count2', 'password': 'Staff-pass-1'}).status_code == 200)
+    r = c.post('/api/login', json={'username': 'count2', 'password': kit.PW})
+    check('after 5 wrong passwords that login must wait, even with the right one', codes == [401] * 5 and r.status_code == 429 and 'second' in r.json()['detail'], (codes, r.text))
+    check('other logins are not affected', c.post('/api/login', json={'username': 'book2', 'password': kit.PW}).status_code == 200)
+    with tx() as cur: cur.execute("UPDATE login_attempt SET at = at - interval '31 seconds' WHERE username='count2'")
+    check('the wait is over after 30 seconds', c.post('/api/login', json={'username': 'count2', 'password': kit.PW}).status_code == 200)
     for i in range(3): c.post('/api/login', json={'username': 'count2', 'password': f'again-{i}'})
-    check('a successful sign-in resets the count (3 new misses do not lock)', c.post('/api/login', json={'username': 'count2', 'password': 'Staff-pass-1'}).status_code == 200)
+    check('a successful sign-in resets the count (3 new misses do not lock)', c.post('/api/login', json={'username': 'count2', 'password': kit.PW}).status_code == 200)
     with tx() as cur: cur.execute("DELETE FROM login_attempt")
     for i in range(30): c.post('/api/login', json={'username': f'nobody{i}', 'password': 'x'})
-    check('30 misses from one address block that address for every login', c.post('/api/login', json={'username': 'book2', 'password': 'Staff-pass-1'}).status_code == 429)
-    check('owner sign-in on the start screen is limited too', c.post('/api/start/create', json={'name': 'Z Co', 'owner_username': 'boss', 'owner_password': 'Str0ng-pass', 'owner_code': kit.code('boss')}).status_code == 429)
+    check('30 misses from one address block that address for every login', c.post('/api/login', json={'username': 'book2', 'password': kit.PW}).status_code == 429)
+    check('owner sign-in on the start screen is limited too', c.post('/api/start/create', json={'name': 'Z Co', 'owner_username': 'boss', 'owner_password': 'Str0ng-lorry-pass', 'owner_code': kit.code('boss')}).status_code == 429)
     with tx() as cur: cur.execute("DELETE FROM login_attempt")
     # sessions end when a password changes
     t1, t2 = tk('book2'), tk('book2')
-    r = c.put('/api/me/password', headers=hh(t1), json={'current': 'Staff-pass-1', 'new': 'Book2-newpass'})
+    r = c.put('/api/me/password', headers=hh(t1), json={'current': kit.PW, 'new': 'Book-newer-lorry'})
     check('changing my password keeps this session (new token)', r.status_code == 200 and c.get('/api/me', headers=hh(kit.token(r))).status_code == 200, r.text)
     check('...and ends my other session', c.get('/api/me', headers=hh(t2)).status_code == 401)
     check('...and the old token of this session too', c.get('/api/me', headers=hh(t1)).status_code == 401)
     tc = tk('cash2'); uid = next(u['id'] for u in c.get('/api/users', headers=H).json()['users'] if u['username'] == 'cash2')
-    c.put(f'/api/users/{uid}', headers=H, json={'full_name': 'cash2', 'role': 'cashier', 'active': True, 'password': 'Reset-by-owner1'})
+    c.put(f'/api/users/{uid}', headers=H, json={'full_name': 'cash2', 'role': 'cashier', 'active': True, 'reset_password': True})
     check('owner resetting a password signs that person out', c.get('/api/me', headers=hh(tc)).status_code == 401)
     tc = tk('cash2', 'Reset-by-owner1')
     c.put(f'/api/users/{uid}', headers=H, json={'full_name': 'cash2', 'role': 'sales', 'active': True})
     check('changing someone\'s role signs them out', c.get('/api/me', headers=hh(tc)).status_code == 401)
     me_id = c.get('/api/me', headers=H).json()['user']['id']
-    check("owner can't reset their own password from the logins list", c.put(f'/api/users/{me_id}', headers=H, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': True, 'password': 'Another-pass1'}).status_code == 400)
-    check('wrong current password is counted against the limit too', all(c.put('/api/me/password', headers=H, json={'current': f'no{i}', 'new': 'Whatever-123'}).status_code == 400 for i in range(5))
-          and c.put('/api/me/password', headers=H, json={'current': 'Str0ng-pass', 'new': 'Whatever-123'}).status_code == 429)
+    check("owner can't reset their own password from the logins list", c.put(f'/api/users/{me_id}', headers=H, json={'full_name': 'Hajah Boss', 'role': 'admin', 'active': True, 'reset_password': True}).status_code == 400)
+    check('wrong current password is counted against the limit too', all(c.put('/api/me/password', headers=H, json={'current': f'no{i}', 'new': 'Whatever-lorry-123'}).status_code == 400 for i in range(5))
+          and c.put('/api/me/password', headers=H, json={'current': 'Str0ng-lorry-pass', 'new': 'Whatever-lorry-123'}).status_code == 429)
     with tx() as cur: cur.execute("DELETE FROM login_attempt")
     # headers
     for path in ('/admin', '/api/setup/status'):

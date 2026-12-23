@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Alert, Badge, Button, Group, Modal, Paper, PasswordInput, Select, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
+import { Alert, Badge, Button, Group, Modal, Paper, Select, Stack, Switch, Table, Text, TextInput, Title } from '@mantine/core'
 import { IconPlus, IconUserCheck } from '@tabler/icons-react'
 import { api, ok } from '../api'
 import { useApp } from '../app-context'
+import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 
 interface User { id: number; username: string; full_name: string; role: string; active: boolean; mfa_on: boolean }
 interface Data { users: User[]; roles: Record<string, string>; portals: Record<string, string[]> }
@@ -20,21 +21,22 @@ const roleColor: Record<string, string> = { admin: 'red', bookkeeper: 'violet', 
 /** Owner only: create employee logins, change their role, reset passwords, switch logins off. */
 export default function Users() {
   const { me, tick } = useApp()
-  const [d, setD] = useState<Data | null>(null); const [edit, setEdit] = useState<(User & { password?: string; isNew?: boolean }) | null>(null)
+  const [d, setD] = useState<Data | null>(null); const [edit, setEdit] = useState<(User & { reset?: boolean; isNew?: boolean }) | null>(null)
+  const [given, setGiven] = useState<NewLogin | null>(null)
   const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
   const load = () => api<Data>('/users').then(setD)
   useEffect(() => { load() }, [tick])
   if (!d) return null
   const roles = Object.entries(d.roles).map(([value, label]) => ({ value, label }))
-  const open = (u?: User) => { setErr(''); setEdit(u ? { ...u, password: '' } : { id: 0, username: '', full_name: '', role: 'sales', active: true, mfa_on: false, password: '', isNew: true }) }
+  const open = (u?: User) => { setErr(''); setEdit(u ? { ...u } : { id: 0, username: '', full_name: '', role: 'sales', active: true, mfa_on: false, isNew: true }) }
   const save = async () => {
     const e = edit!
     if (e.isNew && !/^[a-z0-9._-]{3,30}$/.test(e.username.trim().toLowerCase())) return setErr('Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.')
-    if ((e.isNew || e.password) && (e.password || '').length < 8) return setErr('Password: at least 8 characters.')
     setBusy(true)
     try {
-      if (e.isNew) await api('/users', { body: { username: e.username.trim().toLowerCase(), full_name: e.full_name, role: e.role, password: e.password } })
-      else await api(`/users/${e.id}`, { method: 'PUT', body: { full_name: e.full_name, role: e.role, active: e.active, password: e.password || null } })
+      const r = e.isNew ? await api('/users', { body: { username: e.username.trim().toLowerCase(), full_name: e.full_name, role: e.role } })
+        : await api(`/users/${e.id}`, { method: 'PUT', body: { full_name: e.full_name, role: e.role, active: e.active, reset_password: !!e.reset } })
+      setGiven(r.login ?? null)
       ok(e.isNew ? `Login ${e.username.trim().toLowerCase()} created` : 'Saved'); setEdit(null); load()
     } catch (x: any) { setErr(x.message) } finally { setBusy(false) }
   }
@@ -72,9 +74,9 @@ export default function Users() {
           {edit.isNew && <TextInput label="Username" required description="What they type to sign in. No spaces." value={edit.username} onChange={e => setEdit({ ...edit, username: e.currentTarget.value })} autoComplete="off" />}
           <Select label="Role" data={roles} value={edit.role} onChange={v => setEdit({ ...edit, role: v! })} allowDeselect={false} disabled={!!self}
             description={`${ROLE_ABOUT[edit.role]} Signs in at ${d.portals[edit.role]?.map(p => PAGE_NAME[p]).join(', ')}.`} />
-          <PasswordInput label={edit.isNew ? 'Password' : 'New password'} required={edit.isNew} autoComplete="new-password"
-            description={edit.isNew ? 'At least 8 characters. Give it to them privately; they can change it from their own menu.' : 'Leave empty to keep their current password.'}
-            value={edit.password} onChange={e => setEdit({ ...edit, password: e.currentTarget.value })} />
+          {edit.isNew && <Text size="sm" c="dimmed">They get a temporary password, shown to you once. At their first sign-in they choose their own, so only they know it.</Text>}
+          {!edit.isNew && !self && <Switch label="Give a new temporary password" checked={!!edit.reset} onChange={e => setEdit({ ...edit, reset: e.currentTarget.checked })}
+            description="If they forgot theirs. It is shown to you once, and they are signed out everywhere." />}
           {!edit.isNew && <Switch label="Login active" checked={edit.active} disabled={!!self} onChange={e => setEdit({ ...edit, active: e.currentTarget.checked })}
             description={self ? "You can't switch off your own login." : 'Switch off when someone leaves. Nothing is deleted.'} />}
           {!edit.isNew && !self && edit.mfa_on && <Group justify="space-between" wrap="nowrap"><Text size="sm" c="dimmed">Lost their phone and recovery codes? Check it is really them, then reset.</Text>
@@ -83,6 +85,9 @@ export default function Users() {
           {err && <Alert color="red">{err}</Alert>}
           <Group justify="flex-end"><Button variant="default" onClick={() => setEdit(null)}>Cancel</Button><Button loading={busy} onClick={save}>{edit.isNew ? 'Create login' : 'Save'}</Button></Group>
         </Stack>}
+      </Modal>
+      <Modal opened={!!given} onClose={() => setGiven(null)} title="Give them this login" size="lg" closeOnClickOutside={false}>
+        {given && <LoginSheet logins={[given]} />}
       </Modal>
     </>
   )

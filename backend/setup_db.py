@@ -1,10 +1,9 @@
 """Create the schema, companies and demo users, then import from the old systems.
 usage: python setup_db.py [--reset]"""
 import os, sys
-import bcrypt
 from db import tx, one
 import importer
-from passwords import new_password
+from passwords import new_password, hash_password
 
 USERS = [  # username, full name, role  (each gets its own random password, printed once at the end)
     ('owner', 'Business Owner', 'admin'),
@@ -29,8 +28,8 @@ def main(reset):
             cur.execute("INSERT INTO company(code,name) VALUES (%s,%s) ON CONFLICT (code) DO NOTHING", (code, name))
         for u, n, r in USERS:
             pw = new_password()
-            if one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s) ON CONFLICT (username) DO NOTHING RETURNING id",
-                   u, n, r, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()):
+            if one(cur, "INSERT INTO app_user(username,full_name,role,password_hash,must_change,password_expires) VALUES (%s,%s,%s,%s,true,now() + interval '24 hours') ON CONFLICT (username) DO NOTHING RETURNING id",
+                   u, n, r, hash_password(pw)):
                 made.append((u, pw))
     for code in ('ROCKWIN', 'MUSTAWA'):
         with tx() as cur:

@@ -44,8 +44,15 @@ def set_passwords(*usernames):
     from db import tx, DSN
     assert 'localhost' in DSN, 'tests only run against a local database'
     with tx() as cur:
-        if usernames: cur.execute("UPDATE app_user SET password_hash=%s WHERE username = ANY(%s)", (_HASH, list(usernames)))
-        else: cur.execute("UPDATE app_user SET password_hash=%s", (_HASH,))
+        if usernames: cur.execute("UPDATE app_user SET password_hash=%s, must_change=false, password_expires=NULL WHERE username = ANY(%s)", (_HASH, list(usernames)))
+        else: cur.execute("UPDATE app_user SET password_hash=%s, must_change=false, password_expires=NULL", (_HASH,))
+
+
+def add_login(c, headers, username, role, full_name=None):
+    """The owner creates a login; the person then has the known test password (choosing it is tested in test_security.py)."""
+    r = c.post('/api/users', headers=headers, json={'username': username, 'full_name': full_name or username, 'role': role})
+    if r.status_code == 200: set_passwords(username.lower())
+    return r
 
 
 def enrol(*usernames):

@@ -75,6 +75,16 @@ CREATE TABLE IF NOT EXISTS user_session (
 CREATE INDEX IF NOT EXISTS user_session_user ON user_session (user_id);
 ALTER TABLE user_session ADD COLUMN IF NOT EXISTS confirmed_until timestamptz;     -- password and code given again recently
 
+-- Temporary passwords: valid until password_expires, and only to choose a new one
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS must_change boolean NOT NULL DEFAULT false;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS password_expires timestamptz;
+
+-- Browsers that have signed in to a login before: they keep their own count of wrong passwords (hash of a cookie)
+CREATE TABLE IF NOT EXISTS known_device (
+  id text NOT NULL, user_id int NOT NULL REFERENCES app_user ON DELETE CASCADE, last_used timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (id, user_id)
+);
+ALTER TABLE login_attempt ADD COLUMN IF NOT EXISTS device text NOT NULL DEFAULT '';
+
 -- Two-step sign-in (mfa.py): the app's secret itself is never stored, only the random part it is worked out from
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_on boolean NOT NULL DEFAULT false;
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_nonce text;

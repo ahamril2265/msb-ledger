@@ -23,6 +23,7 @@ import OpenCompany from './pages/OpenCompany'
 import { AuditPacks, AuditPackView } from './pages/AuditPacks'
 import OpeningBalances from './pages/OpeningBalances'
 import { ConfirmHost, TwoStepSetup } from './components/TwoStep'
+import { PasswordForm } from './components/ChangePassword'
 
 const ALLOWED: Record<string, string[]> = {
   admin: ['admin', 'bookkeeper', 'sales', 'store'],
@@ -46,6 +47,13 @@ export default function App() {
   // the Office page opens on the Peachtree-style start screen; the other pages go straight to their sign-in
   if (me === undefined) return <Center h="100vh"><Loader /></Center>
   if (!me) return portal === 'admin' ? <StartScreen setUp /> : <Routes><Route path="*" element={<Login />} /></Routes>
+  // a temporary password (or one that is too easy to guess) only lets you choose your own; the server refuses everything else
+  if (me.password_change) return (
+    <Center mih="100vh" p="md"><Paper withBorder radius="lg" p="xl" maw={460} w="100%"><Title order={3}>Choose your own password</Title>
+      <Text c="dimmed" size="sm" mb="md">The password you signed in with was temporary, or is too easy to guess. Choose one that only you know, then carry on.</Text>
+      <PasswordForm onDone={reload} />
+      <Button variant="subtle" size="xs" mt="md" onClick={logout}>Sign out</Button></Paper></Center>
+  )
   // owners must have two-step sign-in: until it is on, the server refuses everything else
   if (me.mfa.setup_needed) return (
     <Center mih="100vh" p="md"><Paper withBorder radius="lg" p="xl" maw={560} w="100%"><Title order={3}>Protect your owner login</Title>

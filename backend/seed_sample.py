@@ -8,10 +8,9 @@ No customer, supplier, product, balance or transaction comes from the companies'
 WARNING: this deletes everything in the target database first."""
 import datetime, os, random, sys
 from decimal import Decimal
-import bcrypt
 from db import tx, one, all_, r2, DSN
 import engine, seed_demo
-from passwords import new_password
+from passwords import new_password, hash_password
 
 random.seed(2026)
 
@@ -91,8 +90,8 @@ def build(cur, with_companies=True):
     if not with_companies: return []       # brand-new system: no logins either; the setup wizard creates the owner
     made = [(u, new_password()) for u, _, _ in USERS]         # printed once by the caller
     for (u, n, r), (_, pw) in zip(USERS, made):
-        cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)",
-                    (u, n, r, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()))
+        cur.execute("INSERT INTO app_user(username,full_name,role,password_hash,must_change,password_expires) VALUES (%s,%s,%s,%s,true,now() + interval '24 hours')",
+                    (u, n, r, hash_password(pw)))
     as_at = (datetime.date.today().replace(day=1) - datetime.timedelta(days=95)).replace(day=1)   # before the demo activity
     for n, (code, name) in enumerate(COMPANIES):
         cid = one(cur, "INSERT INTO company(code,name,source_system,source_file) VALUES (%s,%s,'Sample data','seed_sample.py') RETURNING id", code, name)['id']

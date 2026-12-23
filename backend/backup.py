@@ -8,7 +8,7 @@ from decimal import Decimal
 from psycopg.types.json import Jsonb
 
 FORMAT = 'msb-ledger-backup'
-NOT_KEPT = {'user_session'}          # open sign-ins are never written to a backup, nor read from one
+NOT_KEPT = {'user_session', 'known_device'}          # open sign-ins and remembered browsers are never written to a backup, nor read from one
 VERSION = 1
 
 
