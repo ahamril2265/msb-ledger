@@ -12,14 +12,14 @@ try:
     from db import tx, one
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
     from fastapi.testclient import TestClient
-    import main
+    import main, testkit as kit
     c = TestClient(main.app)
     today = datetime.date.today()
     r = c.post('/api/setup/first', json={'name': 'Opening Test Sdn Bhd', 'chart_method': 'industry', 'industry': 'distribution', 'staff_logins': True,
                                          'owner_username': 'boss', 'owner_password': 'Str0ng-pass', 'first_period': str(today.replace(day=1))})
-    cid = str(r.json()['id'])
+    cid = str(r.json()['id']); kit.set_passwords('books', 'counter', 'store', 'ali', 'siti', 'till1')
     H = {'Authorization': 'Bearer ' + r.json()['token'], 'X-Company': cid}
-    HU = lambda u: {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': u, 'password': 'demo123'}).json()['token'], 'X-Company': cid}
+    HU = lambda u: {'Authorization': 'Bearer ' + c.post('/api/login', json={'username': u, 'password': kit.PW}).json()['token'], 'X-Company': cid}
     hs, hc, hb = HU('store'), HU('counter'), HU('books')
     # ---- product categories
     check('storekeeper adds categories', c.post('/api/item-categories', headers=hs, json={'name': 'carry  bag'}).status_code == 200

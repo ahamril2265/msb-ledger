@@ -11,9 +11,9 @@ from decimal import Decimal
 import bcrypt
 from db import tx, one, all_, r2, DSN
 import engine, seed_demo
+from passwords import new_password
 
 random.seed(2026)
-DEMO_PASSWORD = os.environ.get('MSB_DEMO_PASSWORD', 'demo123')
 
 COMPANIES = [('ROCKWIN', 'Rockwin Sdn Bhd'), ('MUSTAWA', 'Mustawa Sdn Bhd')]
 USERS = [('owner', 'Business Owner', 'admin'), ('books', 'Bookkeeper', 'bookkeeper'), ('counter', 'Counter Sales', 'sales'),
@@ -88,10 +88,11 @@ def build(cur, with_companies=True):
     here = os.path.dirname(__file__)
     cur.execute(open(os.path.join(here, 'schema.sql')).read())
     cur.execute(open(os.path.join(here, 'migrations.sql')).read())
-    if not with_companies: return None       # brand-new system: no logins either; the setup wizard creates the owner
-    h = bcrypt.hashpw(DEMO_PASSWORD.encode(), bcrypt.gensalt()).decode()
-    for u, n, r in USERS:
-        cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)", (u, n, r, h))
+    if not with_companies: return []       # brand-new system: no logins either; the setup wizard creates the owner
+    made = [(u, new_password()) for u, _, _ in USERS]         # printed once by the caller
+    for (u, n, r), (_, pw) in zip(USERS, made):
+        cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)",
+                    (u, n, r, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()))
     as_at = (datetime.date.today().replace(day=1) - datetime.timedelta(days=95)).replace(day=1)   # before the demo activity
     for n, (code, name) in enumerate(COMPANIES):
         cid = one(cur, "INSERT INTO company(code,name,source_system,source_file) VALUES (%s,%s,'Sample data','seed_sample.py') RETURNING id", code, name)['id']
@@ -139,7 +140,7 @@ def build(cur, with_companies=True):
             seq += 1
             cur.execute("INSERT INTO document_line(document_id,seq,item_id,qty,uom_rate,unit_cost,description) VALUES (%s,%s,%s,%s,1,%s,'Opening stock')", (doc, seq, iid, q, c))
         engine.post(cur, doc)
-    return as_at
+    return made
 
 
 def expenses(cur, code):
@@ -169,7 +170,7 @@ if __name__ == '__main__':
         what = 'leaves it completely empty (the first visit to /admin runs the setup wizard, which creates the owner login)' if empty else 'fills it with sample data'
         sys.exit(f"This DELETES everything in {DSN.split('@')[-1].split('?')[0]} and {what}.\nRun again with --yes to go ahead.")
     with tx() as cur:
-        build(cur, with_companies=not empty)
+        logins = build(cur, with_companies=not empty)
     if empty:
         sys.exit("Fresh start ready: no companies and no logins. Open /admin to run the setup wizard; it creates the owner login at the end.")
     for code, _ in COMPANIES:
@@ -177,3 +178,5 @@ if __name__ == '__main__':
             seed_demo.seed_company(cur, code)
             expenses(cur, code)
     print('Sample data ready: 2 companies,', sum(len(v) for v in CUSTOMERS.values()) + 1, 'customers,', len(CATALOGUE), 'products each, 3 months of activity.')
+    print('\nLogins. Write these down: the passwords are not shown again.')
+    for u, pw in logins: print(f'  {u:10} {pw}')

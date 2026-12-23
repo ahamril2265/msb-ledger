@@ -5,6 +5,7 @@ import { api, session } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
 import CompanySetup from './CompanySetup'
 import { SignInForm } from './Login'
+import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 
 const TOUR = [
   { title: 'Three pages, one system', body: 'Office (/admin) for the owner, bookkeeper, counter and store; Field sales (/sales) on a phone; POS till (/pos) for cashiers. Each has its own sign-in.' },
@@ -29,10 +30,11 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
   const openList = async () => { setErr(''); setChosen(null); setSignIn('open'); setCompanies(await api('/start/companies', { quiet: true }).catch(() => [])) }
   useEffect(() => { if (setUp && (q.has('restored') || q.has('sample'))) openList() }, [])
   const [tour, setTour] = useState(-1); const [convert, setConvert] = useState(false)
+  const [made, setMade] = useState<NewLogin[] | null>(null)          // the sample's logins, shown once
   const loaded = (q: string) => { window.location.href = '/admin/login?' + q }
   const sample = async () => {
     setBusy('sample'); setErr('')
-    try { await api('/setup/sample', { method: 'POST', quiet: true }); loaded('sample=1') } catch (e: any) { setErr(e.message) } finally { setBusy('') }
+    try { setMade((await api<{ logins: NewLogin[] }>('/setup/sample', { method: 'POST', quiet: true })).logins) } catch (e: any) { setErr(e.message) } finally { setBusy('') }
   }
   const openBackup = async (f: File | null) => {
     if (!f) return
@@ -74,7 +76,7 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
               about={setUp ? 'Step-by-step setup: details, chart of accounts and accounting choices; the owner signs in at the end to create it.' : 'Step-by-step setup: details, chart of accounts, accounting choices, then your owner login.'} />
             {setUp
               ? <Item icon={IconFlask} title="Explore a sample company" disabled about="Only on an empty system, because it replaces all data. The owner can reset under Settings → Backup & reset (download a backup first)." />
-              : <Item icon={IconFlask} title="Explore a sample company" about="Two made-up companies with three months of activity. Sign in as owner, password demo123." onClick={sample} loading={busy === 'sample'} />}
+              : <Item icon={IconFlask} title="Explore a sample company" about="Two made-up companies with three months of activity. You get a login for every role." onClick={sample} loading={busy === 'sample'} />}
             <Item icon={IconMap2} title="Take a guided tour of MSB Ledger" about="What each part of the system does, in six short steps." onClick={() => setTour(0)} />
             <Item icon={IconTransform} title="Convert from SQL Account or Peachtree" about="Bring in customers, suppliers, items, accounts and opening balances from the old systems." onClick={() => setConvert(true)} />
             <Item icon={IconDoorExit} title="Exit MSB Ledger" about="Back to the page chooser (Office, Field sales, POS till)." onClick={() => { window.location.href = '/' }} />
@@ -92,6 +94,11 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
         </Stack>}
       </Modal>
 
+      <Modal opened={!!made} onClose={() => {}} withCloseButton={false} closeOnClickOutside={false} closeOnEscape={false} size="lg" title="Sample company loaded">
+        {made && <LoginSheet logins={made} />}
+        <Group justify="flex-end" mt="md"><Button onClick={() => loaded('sample=1')}>I've saved them, go to sign-in</Button></Group>
+      </Modal>
+
       <Modal opened={convert} onClose={() => setConvert(false)} title="Convert from SQL Account or Peachtree">
         <Stack>
           <Text size="sm">Converting reads the old programs' own files: a SQL Account backup (through its Firebird database) and a Peachtree 2005 company backup (.ptb). That runs on the office PC where those files are, not on this website.</Text>
@@ -105,7 +112,7 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
       </Modal>
       <Modal opened={!!signIn} onClose={() => { setSignIn(''); setChosen(null) }} title={chosen ? `Sign in to ${chosen.name}` : 'Open an existing company'}>
         {q.has('restored') && <Alert color="teal" variant="light" mb="md">Backup restored. Choose a company and sign in with a login from the backup.</Alert>}
-        {q.has('sample') && <Alert color="teal" variant="light" mb="md">Sample company loaded. Choose a company and sign in as <b>owner</b> with password <b>demo123</b>.</Alert>}
+        {q.has('sample') && <Alert color="teal" variant="light" mb="md">Sample company loaded. Choose a company and sign in as <b>owner</b> with the password you were just shown.</Alert>}
         {!chosen ? <>
           <Text size="sm" c="dimmed" mb="xs">Companies in MSB Ledger:</Text>
           {companies === null ? <Text size="sm" c="dimmed">Loading…</Text> : !companies.length ? <Text size="sm">No companies yet.</Text> :

@@ -46,7 +46,7 @@ export default function Login() {
           <Title order={2} c="var(--mantine-color-blue-text)">{info.title}</Title>
           <Text c="dimmed" size="sm" mb="lg">{info.sub}</Text>
           {new URLSearchParams(window.location.search).has('restored') && <Alert color="teal" variant="light" mb="md">Backup restored. Sign in with a login from the backup.</Alert>}
-          {new URLSearchParams(window.location.search).has('sample') && <Alert color="teal" variant="light" mb="md">Sample company loaded. Sign in as <b>owner</b> with password <b>demo123</b>. Change it under your name → Change my password, or reset the system from Settings when you're done exploring.</Alert>}
+          {new URLSearchParams(window.location.search).has('sample') && <Alert color="teal" variant="light" mb="md">Sample company loaded. Sign in as <b>owner</b> with the password you were just shown. Reset the system from Settings when you're done exploring.</Alert>}
           <SignInForm />
         </Paper>
         <Anchor href="/" size="sm" ta="center" c={portal === 'pos' ? 'gray.4' : undefined}>Other pages</Anchor>

@@ -4,7 +4,7 @@
   "functions": {
     "backend/main.py": {
       "maxDuration": 60,
-      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,frontend/public/**,data/**,scripts/**,backend/test_*.py,*.md,TEST_RESULTS.txt,start.ps1}"
+      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,frontend/public/**,data/**,scripts/**,backend/test_*.py,backend/testkit.py,*.md,TEST_RESULTS.txt,start.ps1}"
     }
   }
 }

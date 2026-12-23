@@ -13,9 +13,9 @@ try:
     from db import tx, one
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
     from fastapi.testclient import TestClient
-    import main
-    c = TestClient(main.app); c.post('/api/setup/sample')
-    tok = lambda u: c.post('/api/login', json={'username': u, 'password': 'demo123'}).json()['token']
+    import main, testkit as kit
+    c = TestClient(main.app); kit.load_sample(c)
+    tok = lambda u: c.post('/api/login', json={'username': u, 'password': kit.PW}).json()['token']
     me = c.get('/api/me', headers={'Authorization': 'Bearer ' + tok('owner')}).json()
     cid = {x['code']: str(x['id']) for x in me['companies']}
     H = {u: {'Authorization': 'Bearer ' + tok(u), 'X-Company': cid['ROCKWIN']} for u in ('owner', 'books', 'counter', 'store', 'till1', 'ali')}

@@ -7,7 +7,7 @@ from decimal import Decimal as Dec
 warnings.filterwarnings('ignore')
 assert 'msbledger_test' in os.environ.get('MSB_DSN', ''), 'Refusing to run outside the test database'
 from fastapi.testclient import TestClient
-import main
+import main, testkit as kit
 from db import tx, one, all_
 
 c = TestClient(main.app)
@@ -33,7 +33,7 @@ def area(name):
     return deco
 
 
-def login(u, pw='demo123'):
+def login(u, pw=kit.PW):
     r = c.post('/api/login', json={'username': u, 'password': pw})
     return {'Authorization': 'Bearer ' + r.json()['token']} if r.status_code == 200 else None
 
@@ -93,6 +93,7 @@ def setup():
     import copy_company
     with tx() as cur:
         copy_company.copy_into(cur, 'ROCKWIN', 'MUSTAWA')
+    kit.set_passwords()
     for u in ('owner', 'books', 'counter', 'store', 'ali', 'siti', 'till1'):
         H[u] = login(u)
     me = c.get('/api/me', headers=H['owner']).json()
@@ -117,7 +118,7 @@ def setup():
 def t_auth():
     check('owner can sign in', H['owner'])
     check('wrong password is refused (401)', c.post('/api/login', json={'username': 'owner', 'password': 'nope'}).status_code == 401)
-    check('unknown user is refused (401)', c.post('/api/login', json={'username': 'ghost', 'password': 'demo123'}).status_code == 401)
+    check('unknown user is refused (401)', c.post('/api/login', json={'username': 'ghost', 'password': kit.PW}).status_code == 401)
     check('username is case-insensitive', login('OWNER') is not None)
     check('no token -> 401', c.get('/api/me').status_code == 401)
     check('forged token -> 401', c.get('/api/me', headers={'Authorization': 'Bearer abc.def.ghi'}).status_code == 401)
@@ -682,7 +683,7 @@ def t_backlog():
 
 @area('19. Separate pages per role & POS till')
 def t_pos():
-    L = lambda u, p: c.post('/api/login', json={'username': u, 'password': 'demo123', 'portal': p})
+    L = lambda u, p: c.post('/api/login', json={'username': u, 'password': kit.PW, 'portal': p})
     for u, p, ok_ in [('till1', 'pos', True), ('till1', 'admin', False), ('till1', 'sales', False), ('ali', 'sales', True), ('ali', 'admin', False),
                       ('ali', 'pos', False), ('counter', 'admin', True), ('counter', 'pos', True), ('counter', 'sales', False), ('store', 'admin', True),
                       ('store', 'pos', False), ('books', 'admin', True), ('books', 'pos', False), ('owner', 'admin', True), ('owner', 'sales', True), ('owner', 'pos', True)]:

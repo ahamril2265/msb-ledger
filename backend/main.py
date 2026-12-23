@@ -13,6 +13,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from db import tx, one, all_, D, r2, Rule
 import engine, importer, reports
+from passwords import RETIRED, new_password
 
 SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-change-me')
 # On Vercel, refuse to serve anything until the required settings exist (never run a public deployment with
@@ -147,10 +148,12 @@ def verify_password(username, password, ip):
             wait = one(cur, f"SELECT greatest(1, ceil(extract(epoch FROM (%s::timestamptz + interval '{LOCK_MINUTES} minutes' - now())) / 60))::int m", first)['m']
         else:
             u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", username)
-            ok = bool(u) and bcrypt.checkpw(password.encode(), u['password_hash'].encode())
+            ok = bool(u) and password not in RETIRED and bcrypt.checkpw(password.encode(), u['password_hash'].encode())
             cur.execute("INSERT INTO login_attempt(username, ip, ok) VALUES (%s,%s,%s)", (username, ip, ok))
     if blocked:
         raise HTTPException(429, f'Too many wrong passwords. Wait {wait} minute{"s" if wait != 1 else ""} and try again.')
+    if not ok and password in RETIRED:
+        raise HTTPException(401, 'The old sample password no longer works. Ask the owner to set a new password for you under Users & logins.')
     if not ok: raise HTTPException(401, 'Wrong username or password.')
     return u
 
@@ -1407,6 +1410,11 @@ def _create_company(cur, b: NewCompany, user_id):
     return {'id': cid, 'code': code, 'accounts': len(rows)}
 
 
+def _handout(rows):
+    """Generated logins as shown once to the person setting up: (username, role, password) -> who, where, password."""
+    return [{'username': u, 'role': ROLE_NAMES[role], 'page': '/' + next(p for p, roles in PORTALS.items() if role in roles), 'password': pw} for u, role, pw in rows]
+
+
 STAFF_LOGINS = [('books', 'Bookkeeper', 'bookkeeper'), ('counter', 'Counter Sales', 'sales'), ('store', 'Storekeeper', 'store'),
                 ('ali', 'Ali (Field Sales)', 'field_sales'), ('siti', 'Siti (Field Sales)', 'field_sales'), ('till1', 'Nur (Cashier)', 'cashier')]
 
@@ -1415,7 +1423,7 @@ class FirstRun(NewCompany):
     owner_username: str
     owner_full_name: str = 'Business Owner'
     owner_password: str
-    staff_logins: bool = False            # also create sample staff logins (password demo123) so every page can be tried
+    staff_logins: bool = False            # also create a login per staff role, so every page can be tried
 
 
 @app.post('/api/setup/first')
@@ -1425,7 +1433,7 @@ def first_run(b: FirstRun):
     u = b.owner_username.strip().lower()
     if not re.fullmatch(r'[a-z0-9._-]{3,30}', u): raise Rule('Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.')
     if len(b.owner_password) < 8: raise Rule('Password: at least 8 characters.')
-    if b.owner_password.lower() in (u, 'password', '12345678', 'demo1234'): raise Rule('Choose a harder password.')
+    if b.owner_password.lower() in (u, 'password', '12345678'): raise Rule('Choose a harder password.')
     if b.staff_logins and u in {x[0] for x in STAFF_LOGINS}: raise Rule(f'"{u}" is one of the sample staff logins. Choose another username.')
     with tx() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(724002)")          # two browsers finishing at once: only the first wins
@@ -1433,13 +1441,15 @@ def first_run(b: FirstRun):
         uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,'admin',%s) RETURNING id",
                   u, b.owner_full_name.strip() or 'Business Owner', bcrypt.hashpw(b.owner_password.encode(), bcrypt.gensalt()).decode())['id']
         made = _create_company(cur, b, uid)
+        staff = []
         if b.staff_logins:
-            h = bcrypt.hashpw(b'demo123', bcrypt.gensalt()).decode()
             for un, fn, role in STAFF_LOGINS:
-                cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)", (un, fn, role, h))
+                pw = new_password(); staff.append((un, role, pw))
+                cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)",
+                            (un, fn, role, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()))
         user = one(cur, "SELECT id, username, full_name, role, token_version FROM app_user WHERE id=%s", uid)
     token = issue_token(user); user.pop('token_version')
-    return {**made, 'token': token, 'user': user}
+    return {**made, 'token': token, 'user': user, 'staff': _handout(staff)}     # the only time these passwords are shown
 
 
 @app.get('/api/company/profile')
@@ -1612,12 +1622,17 @@ async def first_run_restore(request: Request):
 
 @app.post('/api/setup/sample')
 def first_run_sample():
-    """Start screen: "Explore a sample company": two made-up companies with three months of activity (logins use demo123)."""
+    """Start screen: "Explore a sample company": two made-up companies with three months of activity.
+    Every login gets a new random password, returned here once."""
     import gzip, json
     ensure_schema()
     with gzip.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample', 'sample_company.json.gz')) as fh:
         data = json.load(fh)
-    return _first_run_load(data)
+    made = []
+    for u in data['tables']['app_user']:
+        pw = new_password(); made.append((u['username'], u['role'], pw))
+        u['password_hash'] = bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+    return {**_first_run_load(data), 'logins': _handout(made)}
 
 
 class DeleteCompanyIn(BaseModel):

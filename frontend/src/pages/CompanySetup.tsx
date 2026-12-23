@@ -10,6 +10,7 @@ import {
 } from '@tabler/icons-react'
 import { api, ok, session } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
+import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 import { useApp } from '../app-context'
 
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
@@ -30,7 +31,7 @@ const blank = {
   accounting_method: 'accrual', posting_method: 'real_time',
   fiscal_year_start: 1, fy_year: thisYear, first_month: new Date().getMonth() + 1, first_year: thisYear, lock_before_first_period: true,
   currency_symbol: 'B$', cust_terms_days: 30, cust_credit_limit: 5000, supp_terms_days: 30,
-  owner_full_name: '', owner_username: 'owner', owner_password: '', owner_password2: '', staff_logins: true,
+  owner_full_name: '', owner_username: 'owner', owner_password: '', owner_password2: '', staff_logins: false,
 }
 type Form = typeof blank
 
@@ -61,7 +62,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
   const [opt, setOpt] = useState<Options | null>(null)
   const [f, setF] = useState<Form>(ownerSignIn ? { ...blank, owner_username: '' } : blank); const [step, setStep] = useState(0); const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(''); const [preview, setPreview] = useState<string | null>(null)
-  const [done, setDone] = useState<{ id: number; code: string; accounts: number } | null>(null)
+  const [done, setDone] = useState<{ id: number; code: string; accounts: number; staff?: NewLogin[] } | null>(null)
   const set = (patch: Partial<Form>) => { setF(x => ({ ...x, ...patch })); setErr('') }
   useEffect(() => { api<Options>('/setup/options').then(o => { setOpt(o); if (o.companies[0]) set({ copy_from: o.companies[0].id }) }) }, [])
   const [first] = useState(firstRun || (!ownerSignIn && !me?.companies.length))
@@ -87,7 +88,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
       const { fy_year, first_month, first_year, owner_password2, owner_full_name, owner_username, owner_password, staff_logins, ...company } = f
       const body = { ...company, first_period: firstPeriod, copy_from: f.chart_method === 'copy' ? f.copy_from : null }
       if (firstRun) {
-        const r = await api<{ id: number; code: string; accounts: number; token: string }>('/setup/first',
+        const r = await api<{ id: number; code: string; accounts: number; token: string; staff: NewLogin[] }>('/setup/first',
           { body: { ...body, owner_full_name, owner_username: owner_username.trim().toLowerCase(), owner_password, staff_logins } })
         session.setToken(r.token); await reload()          // signed in as the new owner
         setDone(r)
@@ -115,8 +116,8 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
     <Paper withBorder radius="md" p="xl" maw={760} mx="auto" mt="lg">
       <Group mb="md"><ThemeIcon color="teal" size={48} radius="xl"><IconCheck size={28} /></ThemeIcon><div><Title order={3}>{f.name} is ready</Title>
         <Text c="dimmed">Company code {done.code} · {done.accounts} accounts in the chart</Text></div></Group>
-      {firstRun && <Alert color="teal" variant="light" mb="md">You're signed in as <b>{f.owner_username.trim().toLowerCase()}</b>. Use this username and your password on the Office sign-in page from now on.
-        {f.staff_logins && <> Sample staff logins were also created (password <b>demo123</b>): books, counter, store, ali, siti and till1.</>}</Alert>}
+      {firstRun && <Alert color="teal" variant="light" mb="md">You're signed in as <b>{f.owner_username.trim().toLowerCase()}</b>. Use this username and your password on the Office sign-in page from now on.</Alert>}
+      {!!done.staff?.length && <Paper withBorder p="md" radius="md" mb="md"><Text fw={600} mb="xs">Staff logins</Text><LoginSheet logins={done.staff} /></Paper>}
       <Text fw={600} mb="xs">What to do next</Text>
       <List spacing="xs" mb="lg">
         <List.Item>Enter <b>opening balances</b> (bank, cash, stock, what customers owe and what you owe), dated {MONTHS[f.first_month - 1]} {f.first_year}: Journal entries → New.</List.Item>
@@ -243,8 +244,8 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
           <TextInput label="Username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" description="No spaces. Not case sensitive." />
           <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="new-password" description="At least 8 characters." />
           <PasswordInput label="Confirm password" required value={f.owner_password2} onChange={e => set({ owner_password2: e.currentTarget.value })} autoComplete="new-password" />
-          <Checkbox checked={f.staff_logins} onChange={e => set({ staff_logins: e.currentTarget.checked })} label="Also create sample staff logins for trying every page"
-            description="books, counter, store (office), ali and siti (field sales), till1 (POS till). Password demo123. Untick for a real business." />
+          <Checkbox checked={f.staff_logins} onChange={e => set({ staff_logins: e.currentTarget.checked })} label="Also create a login for each staff role"
+            description="books, counter, store (office), ali and siti (field sales), till1 (POS till). Each gets its own random password, shown once when setup finishes." />
         </Stack>
       </Page>) }] : []),
     ...(ownerSignIn ? [{ label: 'Owner sign-in', page: (
@@ -271,7 +272,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
             ['Supplier defaults', `${f.supp_terms_days} days`],
             ['Stock costing', 'Weighted average'],
             ...(ownerSignIn ? [['Created by', f.owner_username.trim().toLowerCase()]] : []),
-            ...(firstRun ? [['Owner login', `${f.owner_username.trim().toLowerCase()}${f.staff_logins ? ' + sample staff logins' : ''}`]] : []),
+            ...(firstRun ? [['Owner login', `${f.owner_username.trim().toLowerCase()}${f.staff_logins ? ' + a login for each staff role' : ''}`]] : []),
           ].map(([k, v]) => <Table.Tr key={k}><Table.Td w={180}><Text size="sm" c="dimmed">{k}</Text></Table.Td><Table.Td><Text size="sm">{v}</Text></Table.Td></Table.Tr>)}
         </Table.Tbody></Table>
       </Page>) },
