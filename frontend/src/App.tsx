@@ -33,13 +33,13 @@ export default function App() {
   const { me, logout } = useApp()
   const portal = PORTAL ?? 'admin'
   // brand-new system (no logins yet): run the setup wizard before any sign-in; it creates the owner login at the end
-  const [firstRun, setFirstRun] = useState<boolean | null>(null)
+  const [firstRun, setFirstRun] = useState<boolean | null>(null); const [codeNeeded, setCodeNeeded] = useState(false)
   useEffect(() => {
-    fetch('/api/setup/status', { headers: { 'X-Client': 'msb-2' } }).then(r => r.json()).then(d => { if (d.first_run) session.setToken(null); setFirstRun(!!d.first_run) }).catch(() => setFirstRun(false))
+    fetch('/api/setup/status', { headers: { 'X-Client': 'msb-2' } }).then(r => r.json()).then(d => { if (d.first_run) session.setToken(null); setCodeNeeded(!!d.code_needed); setFirstRun(!!d.first_run) }).catch(() => setFirstRun(false))
   }, [])
   if (firstRun === null) return <Center h="100vh"><Loader /></Center>
   if (firstRun) return portal === 'admin'
-    ? <StartScreen onSignedIn={() => setFirstRun(false)} />
+    ? <StartScreen codeNeeded={codeNeeded} onSignedIn={() => setFirstRun(false)} />
     : <Center h="100vh" p="md"><Stack align="center"><Text ta="center">MSB Ledger hasn't been set up yet. Open the Office page to set up the company and the owner login.</Text>
         <Button component="a" href="/admin">Go to the Office page</Button></Stack></Center>
   // the Office page opens on the Peachtree-style start screen; the other pages go straight to their sign-in

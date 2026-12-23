@@ -12,9 +12,8 @@ def check(name, cond, detail=''): R.append((name, bool(cond), '' if cond else st
 try:
     from db import tx, one
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
-    from fastapi.testclient import TestClient
-    import main, testkit as kit
-    c = TestClient(main.app); kit.load_sample(c)
+    import testkit as kit, main
+    c = kit.client(main.app); kit.load_sample(c)
     tok = lambda u: c.post('/api/login', json={'username': u, 'password': kit.PW}).json()['token']
     me = c.get('/api/me', headers={'Authorization': 'Bearer ' + tok('owner')}).json()
     cid = {x['code']: str(x['id']) for x in me['companies']}

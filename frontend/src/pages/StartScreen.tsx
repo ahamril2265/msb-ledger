@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Box, Button, Center, FileButton, Group, List, Modal, Paper, Stack, Stepper, Text, ThemeIcon, Title, UnstyledButton } from '@mantine/core'
+import { Alert, Box, Button, Center, FileButton, Group, List, Modal, Paper, PasswordInput, Stack, Stepper, Text, ThemeIcon, Title, UnstyledButton } from '@mantine/core'
 import { IconBuilding, IconBuildingPlus, IconChevronRight, IconDatabaseImport, IconDoorExit, IconFlask, IconFolderOpen, IconMap2, IconTransform } from '@tabler/icons-react'
 import { api, session } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
@@ -18,10 +18,16 @@ const TOUR = [
 
 /** The Office page's front door, modelled on Peachtree's "Start Peachtree" window.
  *  setUp = false: a brand-new system (no logins). setUp = true: the normal start, where each choice asks for a sign-in. */
-export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boolean; onSignedIn?: () => void }) {
+export default function StartScreen({ setUp = false, codeNeeded = false, onSignedIn }: { setUp?: boolean; codeNeeded?: boolean; onSignedIn?: () => void }) {
   const q = new URLSearchParams(window.location.search)
   const [mode, setMode] = useState<'menu' | 'create'>('menu')
   const [busy, setBusy] = useState(''); const [err, setErr] = useState('')
+  // empty system on a server: nothing is offered until the setup code is right
+  const [locked, setLocked] = useState(!setUp && codeNeeded); const [code, setCode] = useState('')
+  const unlock = async (e: any) => {
+    e.preventDefault(); setBusy('unlock'); setErr(''); session.setSetupCode(code.trim())
+    try { await api('/setup/unlock', { method: 'POST', quiet: true }); setLocked(false) } catch (x: any) { session.setSetupCode(''); setErr(x.message) } finally { setBusy('') }
+  }
   // set-up system: which sign-in is open ('open' a company or 'create' one); a fresh backup/sample load opens it straight away
   const [signIn, setSignIn] = useState<'' | 'open'>('')
   // "Open an existing company": first choose the company, then sign in to it
@@ -66,7 +72,11 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
             <Title order={2} c="white">Start MSB Ledger</Title>
             <Text c="white" opacity={0.9} size="sm">{setUp ? 'Office: sales, inventory and accounting' : 'Nothing is set up yet. Choose how to begin.'}</Text>
           </Box>
-          <Stack gap={2} p="sm">
+          {locked ? <form onSubmit={unlock}><Stack p="lg">
+            <PasswordInput label="Setup code" description="Only the person who runs this server has it: it is the MSB_SETUP_CODE setting (on Vercel: Settings → Environment Variables)."
+              value={code} onChange={e => setCode(e.currentTarget.value)} autoComplete="off" autoFocus />
+            <Group justify="flex-end"><Button type="submit" loading={busy === 'unlock'} disabled={!code.trim()}>Continue</Button></Group>
+          </Stack></form> : <Stack gap={2} p="sm">
             {setUp
               ? <Item icon={IconFolderOpen} title="Open an existing company" about="Choose one of your companies, then sign in to it." onClick={openList} />
               : <FileButton onChange={openBackup} accept="application/json,.json">{fb =>
@@ -80,7 +90,7 @@ export default function StartScreen({ setUp = false, onSignedIn }: { setUp?: boo
             <Item icon={IconMap2} title="Take a guided tour of MSB Ledger" about="What each part of the system does, in six short steps." onClick={() => setTour(0)} />
             <Item icon={IconTransform} title="Convert from SQL Account or Peachtree" about="Bring in customers, suppliers, items, accounts and opening balances from the old systems." onClick={() => setConvert(true)} />
             <Item icon={IconDoorExit} title="Exit MSB Ledger" about="Back to the page chooser (Office, Field sales, POS till)." onClick={() => { window.location.href = '/' }} />
-          </Stack>
+          </Stack>}
           {err && <Alert color="red" m="sm" mt={0}>{err}</Alert>}
         </Paper>
       </Center>

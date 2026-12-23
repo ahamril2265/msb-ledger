@@ -6,11 +6,10 @@ import datetime, os, sys, traceback, warnings
 from decimal import Decimal as Dec
 warnings.filterwarnings('ignore')
 assert 'msbledger_test' in os.environ.get('MSB_DSN', ''), 'Refusing to run outside the test database'
-from fastapi.testclient import TestClient
-import main, testkit as kit
+import testkit as kit, main
 from db import tx, one, all_
 
-c = TestClient(main.app)
+c = kit.client(main.app)
 TODAY = datetime.date.today().isoformat()
 YESTERDAY = (datetime.date.today() - datetime.timedelta(days=1)).isoformat()
 RESULTS = []          # (area, name, ok, detail)

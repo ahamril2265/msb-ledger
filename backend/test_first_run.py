@@ -10,14 +10,32 @@ os.environ.pop('DATABASE_URL', None); os.environ['MSB_DSN'] = f'{BASE} dbname={D
 try:
     from db import tx
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
-    from fastapi.testclient import TestClient
-    import main, testkit as kit
-    c = TestClient(main.app)
+    import testkit as kit, main
+    c = kit.client(main.app)
     R = []
     def check(name, cond, detail=''): R.append((name, bool(cond), '' if cond else str(detail)[:300]))
     body = {'name': 'Kedai Contoh Sdn Bhd', 'chart_method': 'industry', 'industry': 'retail', 'owner_username': 'Boss', 'owner_full_name': 'Hajah Boss',
             'owner_password': 'Str0ng-pass', 'staff_logins': True, 'first_period': '2026-12-01'}
-    check('empty system reports first run', c.get('/api/setup/status').json() == {'first_run': True})
+    check('empty system reports first run', c.get('/api/setup/status').json() == {'first_run': True, 'code_needed': True})
+    # ---- setup code: nobody can take over an empty system without it ----
+    first3 = [('/api/setup/first', body), ('/api/setup/restore', {'x': 1}), ('/api/setup/sample', {}), ('/api/setup/unlock', {})]
+    for bad, why in ((None, 'no code'), ('test-setup-code-012345678X', 'wrong code')):
+        rs = [c.post(p, json=j, headers={'X-Setup-Code': bad or ''}) for p, j in first3]
+        check(f'every first-run endpoint refuses {why}', [x.status_code for x in rs] == [403] * 4, [x.text for x in rs])
+    check('nothing was created', c.get('/api/setup/status').json()['first_run'])
+    for i in range(12): r = c.post('/api/setup/unlock', headers={'X-Setup-Code': f'guess-{i}'})
+    check('guessing the code is limited, even with the right one afterwards', r.status_code == 429 and c.post('/api/setup/unlock').status_code == 429)
+    with tx() as cur: cur.execute("DELETE FROM login_attempt")
+    check('the right code opens setup', c.post('/api/setup/unlock').status_code == 200)
+    saved, main.SETUP_CODE = main.SETUP_CODE, ''
+    r = c.post('/api/setup/unlock'); check('a server without MSB_SETUP_CODE stays locked and says how to fix it', r.status_code == 403 and 'MSB_SETUP_CODE' in r.json()['detail'], r.text)
+    from starlette.testclient import TestClient
+    pc = TestClient(main.app, client=('127.0.0.1', 5000))
+    check('on your own PC no code is needed', pc.get('/api/setup/status').json() == {'first_run': True, 'code_needed': False} and pc.post('/api/setup/unlock').status_code == 200)
+    check('...but a proxied visitor is not "your own PC"', pc.post('/api/setup/unlock', headers={'X-Forwarded-For': '203.0.113.9'}).status_code == 403)
+    os.environ['VERCEL'] = '1'; check('...nor is anything on Vercel', pc.post('/api/setup/unlock').status_code == 403); del os.environ['VERCEL']
+    main.SETUP_CODE = 'short'; check('a short code is not accepted as protection', c.post('/api/setup/unlock', headers={'X-Setup-Code': 'short'}).status_code == 403)
+    main.SETUP_CODE = saved
     check('setup options open without signing in on a first run', c.get('/api/setup/options').status_code == 200)
     check('nobody can sign in yet', c.post('/api/login', json={'username': 'owner', 'password': kit.PW}).status_code == 401)
     for patch, why in [({'owner_username': 'a b'}, 'username with a space'), ({'owner_username': 'ab'}, 'username too short'),
@@ -125,7 +143,7 @@ try:
     check('reset needs the word RESET', c.post('/api/admin/reset', headers=H2, json={'confirm': 'reset'}).status_code == 400)
     check('only the owner can reset', c.post('/api/admin/reset', headers=hb, json={'confirm': 'RESET'}).status_code in (401, 403))
     check('reset wipes everything', c.post('/api/admin/reset', headers=H2, json={'confirm': 'RESET'}).status_code == 200
-          and c.get('/api/setup/status').json() == {'first_run': True})
+          and c.get('/api/setup/status').json()['first_run'])
     check('after a reset nobody is signed in', c.get('/api/me', headers=H2).status_code == 401)
     r = c.post('/api/setup/first', json=body)
     check('first-time setup works again after a reset', r.status_code == 200, r.text)

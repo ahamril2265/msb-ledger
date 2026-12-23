@@ -1,5 +1,9 @@
 """Shared helpers for the test suites. Only ever used against scratch databases on this PC."""
+import os
 import bcrypt
+
+SETUP_CODE = 'test-setup-code-0123456789'
+os.environ['MSB_SETUP_CODE'] = SETUP_CODE             # read by main.py, so import this module first
 
 PW = 'Test-only-pass-7'                               # given to every seeded login inside a scratch database
 _HASH = bcrypt.hashpw(PW.encode(), bcrypt.gensalt(4)).decode()
@@ -11,7 +15,7 @@ def hash_of(pw):
 
 def client(app):
     from fastapi.testclient import TestClient
-    return TestClient(app)
+    return TestClient(app, headers={'X-Setup-Code': SETUP_CODE})
 
 
 def set_passwords(*usernames):

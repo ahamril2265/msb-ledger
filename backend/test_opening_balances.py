@@ -11,9 +11,8 @@ def check(name, cond, detail=''): R.append((name, bool(cond), '' if cond else st
 try:
     from db import tx, one
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
-    from fastapi.testclient import TestClient
-    import main, testkit as kit
-    c = TestClient(main.app)
+    import testkit as kit, main
+    c = kit.client(main.app)
     today = datetime.date.today()
     r = c.post('/api/setup/first', json={'name': 'Opening Test Sdn Bhd', 'chart_method': 'industry', 'industry': 'distribution', 'staff_logins': True,
                                          'owner_username': 'boss', 'owner_password': 'Str0ng-pass', 'first_period': str(today.replace(day=1))})

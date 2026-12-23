@@ -1,5 +1,5 @@
 """MSB Ledger API.  Run:  uvicorn main:app --port 8040"""
-import datetime, os, re, sys
+import datetime, hmac, os, re, sys
 # make the sibling modules (db, engine, ...) importable however the app is loaded: `uvicorn main:app` from backend/,
 # or `backend.main:app` from the project root as Vercel does
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -1318,6 +1318,39 @@ def _no_users(cur):
     return not one(cur, "SELECT 1 FROM app_user LIMIT 1")
 
 
+# An empty system has no logins to check against, so whoever sets it up must know a code that only the person running the
+# server has (MSB_SETUP_CODE). Without this, the first visitor after a deployment or a reset could make themselves the owner.
+SETUP_CODE = os.environ.get('MSB_SETUP_CODE', '').strip()
+
+
+def _on_this_pc(request: Request):
+    """The app running on someone's own PC, opened in a browser on that PC (never true on Vercel or behind a proxy)."""
+    h = request.headers
+    return not os.environ.get('VERCEL') and not h.get('x-forwarded-for') and not h.get('x-real-ip') and \
+        bool(request.client) and request.client.host in ('127.0.0.1', '::1')
+
+
+def _code_needed(request: Request):
+    return bool(SETUP_CODE) or not _on_this_pc(request)
+
+
+def _setup_gate(request: Request):
+    """Runs before anything else on the first-run endpoints: refuse a set-up system, then check the setup code."""
+    ensure_schema()
+    ip = client_ip(request)
+    with tx() as cur:
+        if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
+        if not _code_needed(request): return
+        if len(SETUP_CODE) < 16:
+            raise HTTPException(403, 'Setup is locked. Add a setting called MSB_SETUP_CODE on the server (at least 16 characters; on Vercel: '
+                                     'Settings > Environment Variables, then redeploy), and enter the same code here.')
+        misses = one(cur, "SELECT count(*) n FROM login_attempt WHERE username='(setup code)' AND ip IS NOT DISTINCT FROM %s AND NOT ok AND at > now() - interval '15 minutes'", ip)['n']
+        ok = misses < 10 and hmac.compare_digest(request.headers.get('x-setup-code', '').strip().encode(), SETUP_CODE.encode())
+        if misses < 10: cur.execute("INSERT INTO login_attempt(username, ip, ok) VALUES ('(setup code)',%s,%s)", (ip, ok))
+    if misses >= 10: raise HTTPException(429, 'Too many wrong setup codes. Wait 15 minutes and try again.')
+    if not ok: raise HTTPException(403, 'Wrong setup code. It is the MSB_SETUP_CODE setting on the server.')
+
+
 @app.get('/api/start/companies')
 def start_companies():
     """Start screen, "Open an existing company": the companies to choose from before signing in (names only)."""
@@ -1343,11 +1376,19 @@ def start_create(b: CreateWithOwner, request: Request):
 
 
 @app.get('/api/setup/status')
-def setup_status():
+def setup_status(request: Request):
     """No sign-in needed: tells the pages whether this is a brand-new system (no logins yet), so they show the setup wizard."""
     ensure_schema()
     with tx() as cur:
-        return {'first_run': _no_users(cur)}
+        first = _no_users(cur)
+    return {'first_run': True, 'code_needed': _code_needed(request)} if first else {'first_run': False}
+
+
+@app.post('/api/setup/unlock')
+def setup_unlock(request: Request):
+    """Start screen: check the setup code before showing the choices (every first-run endpoint checks it again itself)."""
+    _setup_gate(request)
+    return {'ok': True}
 
 
 @app.get('/api/setup/options')
@@ -1427,9 +1468,9 @@ class FirstRun(NewCompany):
 
 
 @app.post('/api/setup/first')
-def first_run(b: FirstRun):
-    """No sign-in needed, but only on a brand-new system: sets up the first company and creates the owner's login."""
-    ensure_schema()
+def first_run(b: FirstRun, request: Request):
+    """Only on a brand-new system, with the setup code: sets up the first company and creates the owner's login."""
+    _setup_gate(request)
     u = b.owner_username.strip().lower()
     if not re.fullmatch(r'[a-z0-9._-]{3,30}', u): raise Rule('Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.')
     if len(b.owner_password) < 8: raise Rule('Password: at least 8 characters.')
@@ -1612,7 +1653,7 @@ def _first_run_load(data):
 @app.post('/api/setup/restore')
 async def first_run_restore(request: Request):
     """Start screen: "Open an existing company" from a backup file."""
-    ensure_schema()
+    _setup_gate(request)                 # before reading the upload
     try:
         data = await request.json()
     except Exception:
@@ -1621,11 +1662,11 @@ async def first_run_restore(request: Request):
 
 
 @app.post('/api/setup/sample')
-def first_run_sample():
+def first_run_sample(request: Request):
     """Start screen: "Explore a sample company": two made-up companies with three months of activity.
     Every login gets a new random password, returned here once."""
     import gzip, json
-    ensure_schema()
+    _setup_gate(request)
     with gzip.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'sample', 'sample_company.json.gz')) as fh:
         data = json.load(fh)
     made = []
