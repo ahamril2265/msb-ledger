@@ -4,7 +4,8 @@ export type Role = 'admin' | 'bookkeeper' | 'sales' | 'store' | 'field_sales' | 
 export interface User { id: number; username: string; full_name: string; role: Role }
 export interface Company { id: number; code: string; name: string; currency_symbol: string; locked_until: string | null; source_system: string | null; imported_at: string | null
   posting_method: 'real_time' | 'batch'; fiscal_year_start: number; first_period: string | null; cust_terms_days: number; cust_credit_limit: number; supp_terms_days: number }
-export interface Me { user: User; permissions: string[]; sees_cost: boolean; companies: Company[]; pos_company_id: number | null }
+export interface Me { user: User; permissions: string[]; sees_cost: boolean; companies: Company[]; pos_company_id: number | null
+  mfa: { on: boolean; setup_needed: boolean; codes_left: number } }          // two-step sign-in
 
 /** Which page (portal) we're on: /admin, /sales or /pos. Each keeps its own sign-in, so they can run side by side. */
 export type Portal = 'admin' | 'sales' | 'pos'
@@ -36,16 +37,24 @@ function send(path: string, opts: Opts = {}) {
   return fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, credentials: 'same-origin', body: opts.body ? JSON.stringify(opts.body) : undefined })
 }
 
+// 428: the server wants to know it is really you before something that affects the whole system (see ConfirmHost)
+let confirmer: (() => Promise<boolean>) | null = null
+export const onConfirm = (f: (() => Promise<boolean>) | null) => { confirmer = f }
+async function sendConfirmed(path: string, opts: Opts = {}) {
+  const r = await send(path, opts)
+  return r.status === 428 && confirmer && await confirmer() ? send(path, opts) : r
+}
+
 /** Fetch a file and save it under the name the server gives it. */
 export async function download(path: string, fallbackName: string) {
-  const r = await send(path)
+  const r = await sendConfirmed(path)
   if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Could not create the file.')
   const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || fallbackName
   const url = URL.createObjectURL(await r.blob()); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url)
 }
 
 export async function api<T = any>(path: string, opts: { method?: string; body?: any; company?: string; quiet?: boolean } = {}): Promise<T> {
-  const res = await send(path, opts)
+  const res = await sendConfirmed(path, opts)
   // an expired sign-in sends you back to sign in; a wrong password typed into a form (sign-in, start screen) just shows its error
   if (res.status === 401 && path !== '/login' && path !== '/me' && !path.startsWith('/start/') && !path.startsWith('/setup/')) {
     window.location.href = `/${PORTAL ?? 'admin'}/login`

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActionIcon, Badge, Button, Drawer, Group, Kbd, Modal, NumberInput, ScrollArea, SimpleGrid, Stack, Table, Text, TextInput, UnstyledButton } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
 import {
-  IconBarcode, IconLogout, IconReceipt, IconPrinter, IconX, IconCashRegister, IconArrowBigDownLines, IconArrowBigUpLines,
+  IconBarcode, IconLogout, IconShieldLock, IconReceipt, IconPrinter, IconX, IconCashRegister, IconArrowBigDownLines, IconArrowBigUpLines,
   IconLock, IconListSearch, IconTag, IconHistory, IconPlayerPause, IconPlayerPlay, IconTrash, IconHome, IconLayoutGrid, IconUser,
   IconHandFinger, IconKeyboard, IconMinus, IconPlus,
 } from '@tabler/icons-react'
@@ -10,6 +10,7 @@ import { api, ok } from '../api'
 import { useApp, qty as fq } from '../app-context'
 import { CustomerSelect } from '../components/Pickers'
 import ThemeToggle from '../components/ThemeToggle'
+import { TwoStepModal } from '../components/TwoStep'
 import { OpenCounter, CashMove, CloseCounter, ZReport } from '../components/PosShift'
 import NumPad from '../components/NumPad'
 import { useTouchMode } from '../components/touch'
@@ -22,6 +23,7 @@ const quickCash = (t: number) => [...new Set([5, 10, 50, 100].map(n => Math.ceil
 const HOLD_KEY = 'msb.pos.held'
 
 export default function Pos() {
+  const [mfaOpen, setMfaOpen] = useState(false)
   const { me, money, companyId, setCompanyId, logout, tick } = useApp()
   const posCompany = me!.companies.find(c => c.id === me!.pos_company_id)
   useEffect(() => { if (posCompany && companyId !== String(posCompany.id)) setCompanyId(String(posCompany.id)) }, [posCompany?.id, companyId])
@@ -167,12 +169,14 @@ export default function Pos() {
         <div style={{ textAlign: 'right' }}><Text size="sm" fw={600}>{me!.user.full_name}</Text>
           <Text size="xs" c="gray.4">{clock.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short' })} {clock.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}</Text></div>
         {view === 'till' && <Button size="xs" variant="light" color="gray" leftSection={<IconHome size={16} />} onClick={() => setView('menu')}>Menu</Button>}
+        {!shift && <ActionIcon variant="subtle" color="gray.3" size="lg" onClick={() => setMfaOpen(true)} aria-label="Two-step sign-in"><IconShieldLock /></ActionIcon>}
         <ActionIcon variant="subtle" color="gray.3" size="lg" onClick={logout} aria-label="Sign out"><IconLogout /></ActionIcon>
       </Group>
     </div>
   )
 
   const dialogs = <>
+    <TwoStepModal opened={mfaOpen} onClose={() => setMfaOpen(false)} />
     <OpenCounter opened={opening} defaultFloat={defaultFloat} onClose={() => setOpening(false)} onOpened={s => { setShift(s); setOpening(false); setView('till'); focusScan() }} />
     <CashMove kind={cashMove} onClose={() => setCashMove(null)} onDone={setShift} />
     <CloseCounter opened={closing} shift={shift} onClose={() => setClosing(false)} onClosed={zz => { setClosing(false); setZ(zz); setShift(null); setView('menu') }} />

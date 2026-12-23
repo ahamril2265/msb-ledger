@@ -10,6 +10,7 @@ import {
 } from '@tabler/icons-react'
 import { api, ok } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
+import { CodeInput } from '../components/TwoStep'
 import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 import { useApp } from '../app-context'
 
@@ -31,7 +32,7 @@ const blank = {
   accounting_method: 'accrual', posting_method: 'real_time',
   fiscal_year_start: 1, fy_year: thisYear, first_month: new Date().getMonth() + 1, first_year: thisYear, lock_before_first_period: true,
   currency_symbol: 'B$', cust_terms_days: 30, cust_credit_limit: 5000, supp_terms_days: 30,
-  owner_full_name: '', owner_username: 'owner', owner_password: '', owner_password2: '', staff_logins: false,
+  owner_full_name: '', owner_username: 'owner', owner_password: '', owner_password2: '', owner_code: '', staff_logins: false,
 }
 type Form = typeof blank
 
@@ -79,13 +80,13 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
     () => !f.currency_symbol.trim() ? 'Enter a currency symbol, for example B$.' : '',
     ...(firstRun ? [() => !/^[a-z0-9._-]{3,30}$/.test(f.owner_username.trim().toLowerCase()) ? 'Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.'
       : f.owner_password.length < 8 ? 'Password: at least 8 characters.' : f.owner_password !== f.owner_password2 ? 'The two passwords are different.' : ''] : []),
-    ...(ownerSignIn ? [() => !f.owner_username.trim() || !f.owner_password ? "Enter the owner's username and password." : ''] : []),
+    ...(ownerSignIn ? [() => !f.owner_username.trim() || !f.owner_password || !f.owner_code.trim() ? "Enter the owner's username, password and code." : ''] : []),
   ]
   const next = () => { const e = checks[step]?.() || ''; if (e) return setErr(e); setErr(''); setStep(s => s + 1) }
   const create = async () => {
     setBusy(true)
     try {
-      const { fy_year, first_month, first_year, owner_password2, owner_full_name, owner_username, owner_password, staff_logins, ...company } = f
+      const { fy_year, first_month, first_year, owner_password2, owner_full_name, owner_username, owner_password, owner_code, staff_logins, ...company } = f
       const body = { ...company, first_period: firstPeriod, copy_from: f.chart_method === 'copy' ? f.copy_from : null }
       if (firstRun) {
         const r = await api<{ id: number; code: string; accounts: number; staff: NewLogin[] }>('/setup/first',
@@ -94,7 +95,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
         setDone(r)
       } else if (ownerSignIn) {
         const r = await api<{ id: number; code: string; accounts: number }>('/start/create',
-          { body: { ...body, owner_username: owner_username.trim().toLowerCase(), owner_password }, quiet: true }).catch(e => { setErr(e.message); throw e })
+          { body: { ...body, owner_username: owner_username.trim().toLowerCase(), owner_password, owner_code }, quiet: true }).catch(e => { setErr(e.message); throw e })
         setDone(r)
       } else {
         setDone(await api<{ id: number; code: string; accounts: number }>('/companies', { body }))
@@ -237,7 +238,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
         </SimpleGrid>
       </Page>) },
     ...(firstRun ? [{ label: 'Your login', page: (
-      <Page icon={IconUserShield} title="Your owner login" intro="You'll use this to sign in from now on. The owner can see and change everything, approve orders and set up more companies.">
+      <Page icon={IconUserShield} title="Your owner login" intro="You'll use this to sign in from now on, together with a code from an authenticator app on your phone (set up right after this). The owner can see and change everything, approve orders and set up more companies.">
         <Stack maw={420}>
           <TextInput label="Your name" placeholder="Business Owner" value={f.owner_full_name} onChange={e => set({ owner_full_name: e.currentTarget.value })} />
           <TextInput label="Username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" description="No spaces. Not case sensitive." />
@@ -252,6 +253,8 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
         <Stack maw={420}>
           <TextInput label="Owner username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" />
           <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="current-password" />
+          <CodeInput value={f.owner_code} onChange={v => set({ owner_code: v })} />
+          <Text size="xs" c="dimmed">The code changes every 30 seconds. If it has changed by the time you click Finish, come back to this step and type the new one.</Text>
         </Stack>
       </Page>) }] : []),
     { label: 'Finish', page: (

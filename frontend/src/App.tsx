@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
-import { Box, Button, Center, Loader, Stack, Text } from '@mantine/core'
+import { Box, Button, Center, Loader, Paper, Stack, Text, Title } from '@mantine/core'
 import { useApp } from './app-context'
 import { PORTAL } from './api'
 import Layout from './components/Layout'
@@ -22,6 +22,7 @@ import StartScreen from './pages/StartScreen'
 import OpenCompany from './pages/OpenCompany'
 import { AuditPacks, AuditPackView } from './pages/AuditPacks'
 import OpeningBalances from './pages/OpeningBalances'
+import { ConfirmHost, TwoStepSetup } from './components/TwoStep'
 
 const ALLOWED: Record<string, string[]> = {
   admin: ['admin', 'bookkeeper', 'sales', 'store'],
@@ -30,7 +31,7 @@ const ALLOWED: Record<string, string[]> = {
 }
 
 export default function App() {
-  const { me, logout } = useApp()
+  const { me, logout, reload } = useApp()
   const portal = PORTAL ?? 'admin'
   // brand-new system (no logins yet): run the setup wizard before any sign-in; it creates the owner login at the end
   const [firstRun, setFirstRun] = useState<boolean | null>(null); const [codeNeeded, setCodeNeeded] = useState(false)
@@ -45,6 +46,13 @@ export default function App() {
   // the Office page opens on the Peachtree-style start screen; the other pages go straight to their sign-in
   if (me === undefined) return <Center h="100vh"><Loader /></Center>
   if (!me) return portal === 'admin' ? <StartScreen setUp /> : <Routes><Route path="*" element={<Login />} /></Routes>
+  // owners must have two-step sign-in: until it is on, the server refuses everything else
+  if (me.mfa.setup_needed) return (
+    <Center mih="100vh" p="md"><Paper withBorder radius="lg" p="xl" maw={560} w="100%"><Title order={3}>Protect your owner login</Title>
+      <Text c="dimmed" size="sm" mb="md">The owner can see, change and delete everything, so signing in needs a code from your phone as well as your password. Set it up once now.</Text>
+      <TwoStepSetup onDone={reload} />
+      <Button variant="subtle" size="xs" mt="md" onClick={logout}>Sign out</Button></Paper></Center>
+  )
   if (!ALLOWED[portal].includes(me.user.role)) return (
     <Center h="100vh"><Stack align="center"><Text>{me.user.full_name} can't use this page.</Text><Button onClick={logout}>Sign in as someone else</Button></Stack></Center>
   )
@@ -69,6 +77,7 @@ export default function App() {
   const home = me.user.role === 'store' ? '/items' : me.user.role === 'sales' ? '/docs/IV' : '/'
   return (
     <Layout>
+      <ConfirmHost />
       <Routes>
         <Route path="/" element={me.user.role === 'store' || me.user.role === 'sales' ? <Navigate to={home} replace /> : <Dashboard />} />
         <Route path="/docs/:type" element={<DocList />} />

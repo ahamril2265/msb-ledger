@@ -2,15 +2,18 @@ import { useEffect, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { ActionIcon, Alert, Badge, Button, Card, Group, NumberInput, Paper, Select, Stack, Text, TextInput, Textarea, Title, UnstyledButton, Divider } from '@mantine/core'
 import { useDebouncedValue } from '@mantine/hooks'
-import { IconSearch, IconPlus, IconMinus, IconTrash, IconArrowLeft, IconLogout, IconClipboardList, IconShoppingCartPlus } from '@tabler/icons-react'
+import { IconSearch, IconPlus, IconMinus, IconTrash, IconArrowLeft, IconLogout, IconShieldLock, IconClipboardList, IconShoppingCartPlus } from '@tabler/icons-react'
 import { api, ok } from '../api'
 import { useApp, qty as fq } from '../app-context'
 import { CustomerSelect } from '../components/Pickers'
 import ThemeToggle from '../components/ThemeToggle'
+import { TwoStepModal } from '../components/TwoStep'
+import { useDisclosure } from '@mantine/hooks'
 import { reqBadge } from './Approvals'
 
 function Shell({ title, back, children }: { title: string; back?: string; children: any }) {
   const nav = useNavigate(); const { me, companyId, setCompanyId, logout } = useApp()
+  const [mfaOpen, { open: openMfa, close: closeMfa }] = useDisclosure()
   return (
     <div className="field-shell">
       <Paper p="sm" radius={0} bg="blue.7" c="white" style={{ position: 'sticky', top: 0, zIndex: 10 }}>
@@ -20,11 +23,13 @@ function Shell({ title, back, children }: { title: string; back?: string; childr
           <Group gap={4} wrap="nowrap">
             <ThemeToggle variant="transparent" color="white" />
             <Select size="xs" w={130} searchable selectFirstOptionOnChange value={companyId} allowDeselect={false} onChange={v => setCompanyId(v!)} data={me!.companies.map(c => ({ value: String(c.id), label: c.code[0] + c.code.slice(1).toLowerCase() }))} aria-label="Company" />
+            <ActionIcon variant="transparent" c="white" onClick={openMfa} aria-label="Two-step sign-in"><IconShieldLock size={20} /></ActionIcon>
             <ActionIcon variant="transparent" c="white" onClick={logout} aria-label="Sign out"><IconLogout size={20} /></ActionIcon>
           </Group>
         </Group>
       </Paper>
       <div style={{ padding: 12 }}>{children}</div>
+      <TwoStepModal opened={mfaOpen} onClose={closeMfa} />
     </div>
   )
 }

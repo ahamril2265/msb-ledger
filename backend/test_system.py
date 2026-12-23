@@ -33,7 +33,7 @@ def area(name):
 
 
 def login(u, pw=kit.PW):
-    r = c.post('/api/login', json={'username': u, 'password': pw})
+    r = kit.login(c, u, pw)
     return kit.bearer(kit.token(r)) if r.status_code == 200 else None
 
 
@@ -92,7 +92,7 @@ def setup():
     import copy_company
     with tx() as cur:
         copy_company.copy_into(cur, 'ROCKWIN', 'MUSTAWA')
-    kit.set_passwords()
+    kit.set_passwords(); kit.enrol('owner')
     for u in ('owner', 'books', 'counter', 'store', 'ali', 'siti', 'till1'):
         H[u] = login(u)
     me = c.get('/api/me', headers=H['owner']).json()

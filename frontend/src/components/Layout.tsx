@@ -5,18 +5,20 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   IconLayoutDashboard, IconFileInvoice, IconShoppingCart, IconTruckDelivery, IconReceipt, IconCash, IconArrowBackUp,
   IconUsers, IconBuildingStore, IconPackage, IconPackageImport, IconAdjustments, IconBook, IconBuildingBank, IconChartBar,
-  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate, IconScale,
+  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate, IconScale, IconShieldLock,
 } from '@tabler/icons-react'
 import { useApp } from '../app-context'
 import { api } from '../api'
 import ThemeToggle from './ThemeToggle'
 import ChangePassword from './ChangePassword'
+import { TwoStepModal } from './TwoStep'
 
 interface Item { label: string; to: string; icon: any; perm: string; badge?: number }
 
 export default function Layout({ children }: { children: ReactNode }) {
   const [opened, { toggle, close }] = useDisclosure()
   const [pwOpen, { open: openPw, close: closePw }] = useDisclosure()
+  const [mfaOpen, { open: openMfa, close: closeMfa }] = useDisclosure()
   const { me, companyId, setCompanyId, can, logout, tick } = useApp()
   const nav = useNavigate(); const loc = useLocation()
   const [pending, setPending] = useState(0)
@@ -84,6 +86,7 @@ export default function Layout({ children }: { children: ReactNode }) {
                   <Box style={{ lineHeight: 1.1 }} className="no-print" visibleFrom="sm"><Text size="sm" fw={600}>{me!.user.full_name}</Text><Text size="xs" c="dimmed">{me!.user.role.replace('_', ' ')}</Text></Box></Group></UnstyledButton>
               </Menu.Target>
               <Menu.Dropdown><Menu.Item leftSection={<IconKey size={16} />} onClick={openPw}>Change my password</Menu.Item>
+                <Menu.Item leftSection={<IconShieldLock size={16} />} onClick={openMfa}>Two-step sign-in</Menu.Item>
                 <Menu.Item leftSection={<IconLogout size={16} />} onClick={logout}>Sign out</Menu.Item></Menu.Dropdown>
             </Menu>
           </Group>
@@ -109,6 +112,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       </AppShell.Navbar>
       <AppShell.Main>{children}</AppShell.Main>
       <ChangePassword opened={pwOpen} onClose={closePw} />
+      <TwoStepModal opened={mfaOpen} onClose={closeMfa} />
     </AppShell>
   )
 }

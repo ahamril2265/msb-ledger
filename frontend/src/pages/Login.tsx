@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Alert, Anchor, Box, Button, Center, Paper, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core'
 import ThemeToggle from '../components/ThemeToggle'
 import { api, PORTAL } from '../api'
+import { CodeInput } from '../components/TwoStep'
 
 const INFO = {
   admin: { title: 'Office', sub: 'Sales, inventory and accounting' },
@@ -13,10 +14,12 @@ const INFO = {
 export function SignInForm({ onSignedIn, check, submitLabel = 'Sign in' }: { onSignedIn?: (user: any) => void; check?: (user: any) => string; submitLabel?: string }) {
   const portal = PORTAL ?? 'admin'
   const [u, setU] = useState(''); const [p, setP] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
+  const [needCode, setNeedCode] = useState(false); const [code, setCode] = useState('')
   const submit = async (e: any) => {
     e.preventDefault(); setBusy(true); setErr('')
     try {
-      const r = await api('/login', { body: { username: u, password: p, portal }, quiet: true })
+      const r = await api('/login', { body: { username: u, password: p, portal, code: needCode ? code : null }, quiet: true })
+      if (r.mfa_required) { setNeedCode(true); return }          // password right; now the code from their phone
       const problem = check?.(r.user)
       if (problem) { setErr(problem); return }
       if (onSignedIn) onSignedIn(r.user); else window.location.href = '/' + portal + '/'
@@ -25,9 +28,10 @@ export function SignInForm({ onSignedIn, check, submitLabel = 'Sign in' }: { onS
   return (
     <form onSubmit={submit}>
       <Stack>
-        <TextInput label="Username" size={portal === 'admin' ? 'sm' : 'md'} value={u} onChange={e => setU(e.currentTarget.value)} autoFocus data-autofocus autoComplete="username" />
-        <PasswordInput label="Password" size={portal === 'admin' ? 'sm' : 'md'} value={p} onChange={e => setP(e.currentTarget.value)} autoComplete="current-password" error={err || undefined} />
+        {needCode ? <CodeInput value={code} onChange={setCode} autoFocus size={portal === 'admin' ? 'sm' : 'md'} error={err || undefined} /> : <><TextInput label="Username" size={portal === 'admin' ? 'sm' : 'md'} value={u} onChange={e => setU(e.currentTarget.value)} autoFocus data-autofocus autoComplete="username" />
+        <PasswordInput label="Password" size={portal === 'admin' ? 'sm' : 'md'} value={p} onChange={e => setP(e.currentTarget.value)} autoComplete="current-password" error={err || undefined} /></>}
         <Button type="submit" loading={busy} size="md">{submitLabel}</Button>
+        {needCode && <Button variant="subtle" size="xs" onClick={() => { setNeedCode(false); setCode(''); setP(''); setErr('') }}>← Back</Button>}
       </Stack>
     </form>
   )

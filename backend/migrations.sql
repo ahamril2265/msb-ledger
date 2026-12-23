@@ -73,6 +73,14 @@ CREATE TABLE IF NOT EXISTS user_session (
   created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL
 );
 CREATE INDEX IF NOT EXISTS user_session_user ON user_session (user_id);
+ALTER TABLE user_session ADD COLUMN IF NOT EXISTS confirmed_until timestamptz;     -- password and code given again recently
+
+-- Two-step sign-in (mfa.py): the app's secret itself is never stored, only the random part it is worked out from
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_on boolean NOT NULL DEFAULT false;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_nonce text;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_key text;                         -- which MSB_SECRET it was set up under
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_last_step bigint NOT NULL DEFAULT 0;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_recovery text[] NOT NULL DEFAULT '{}';
 
 -- Audit packs: period reports the owner can annotate and adjust before issuing them (every figure edit is kept with its reason)
 CREATE TABLE IF NOT EXISTS audit_pack (

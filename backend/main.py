@@ -13,7 +13,7 @@ from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from db import tx, one, all_, D, r2, Rule
-import engine, importer, reports
+import engine, importer, mfa, reports
 from passwords import RETIRED, new_password
 
 SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-change-me')
@@ -118,9 +118,10 @@ def ensure_schema():
 
 # ---------------- auth & context ----------------
 class Ctx:
-    def __init__(self, user, company_id, sid=None):
+    def __init__(self, user, company_id, sid=None, mfa_on=False, confirmed=False):
         self.user, self.cid = user, company_id
         self.sid = sid                                    # this session's row in user_session
+        self.mfa_on, self.confirmed = mfa_on, confirmed   # confirmed: gave the password and a code in the last few minutes
         self.role = user['role']
 
     def can(self, perm):
@@ -152,11 +153,15 @@ def _cookie(request: Request, portal):
     return ('__Host-' if https else '') + 'msb_' + portal, https
 
 
-def start_session(cur, request: Request, response: Response, user_id, portal=None):
+CONFIRM_MINUTES = 5
+
+
+def start_session(cur, request: Request, response: Response, user_id, portal=None, confirmed=False):
     """A new session id on every sign-in, sent as an HttpOnly, SameSite=Strict (and on https, Secure) cookie."""
     token = secrets.token_urlsafe(32)
     cur.execute("DELETE FROM user_session WHERE expires_at < now()")
-    cur.execute("INSERT INTO user_session(id, user_id, expires_at) VALUES (%s,%s,now() + make_interval(hours => %s))", (_sid(token), user_id, SESSION_HOURS))
+    cur.execute("INSERT INTO user_session(id, user_id, expires_at, confirmed_until) VALUES (%s,%s,now() + make_interval(hours => %s), CASE WHEN %s THEN now() + make_interval(mins => %s) END)",
+                (_sid(token), user_id, SESSION_HOURS, confirmed, CONFIRM_MINUTES))
     name, https = _cookie(request, _portal(request, portal))
     response.set_cookie(name, token, max_age=SESSION_HOURS * 3600, path='/', secure=https, httponly=True, samesite='strict')
 
@@ -178,12 +183,29 @@ def client_ip(request: Request):
     return (h.get('x-real-ip') or h.get('x-forwarded-for', '').split(',')[0].strip() or (request.client.host if request.client else '')) or None
 
 
-def verify_password(username, password, ip):
-    """Check a username and password, with a limit on guessing: 5 wrong passwords for one login (since its last
-    successful sign-in) or 30 from one address within 15 minutes, and further tries are refused until the 15 minutes pass.
-    Every attempt is logged. Returns the user, or raises 401/429."""
+class NeedCode(Exception):
+    """The password was right; this login also needs a code from the authenticator app."""
+
+
+def _use_code(cur, u, code):
+    """Spend an authenticator code or a recovery code. Either works once."""
+    step = mfa.match(mfa.secret(SECRET, u['mfa_nonce']), code, u['mfa_last_step'])
+    if step:
+        return bool(one(cur, "UPDATE app_user SET mfa_last_step=%s WHERE id=%s AND mfa_last_step < %s RETURNING id", step, u['id'], step))
+    h = mfa.recovery_hash(code)
+    if not one(cur, "UPDATE app_user SET mfa_recovery=array_remove(mfa_recovery, %s) WHERE id=%s AND %s = ANY(mfa_recovery) RETURNING id", h, u['id'], h): return False
+    engine.audit(cur, None, u['id'], 'user', u['id'], 'mfa_recovery_used', {})
+    return True
+
+
+def verify_password(username, password, ip, code=None, ask_code=True):
+    """Check a username and password (and the code, if the login has two-step sign-in), with a limit on guessing: 5 misses for
+    one login (since its last successful sign-in) or 30 from one address within 15 minutes, and further tries are refused until
+    the 15 minutes pass. A wrong code counts as a miss. Returns the user, or raises 401/429, or NeedCode."""
     username = username.strip().lower()
+    broken = False
     with tx() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(724010, hashtext(%s))", (username,))      # one try at a time per login, so parallel guesses can't slip past the limit
         cur.execute("DELETE FROM login_attempt WHERE at < now() - interval '1 day'")
         win = f"now() - interval '{LOCK_MINUTES} minutes'"
         last_ok = one(cur, "SELECT max(at) t FROM login_attempt WHERE username=%s AND ok", username)['t']
@@ -191,35 +213,62 @@ def verify_password(username, password, ip):
                              AND (%s::timestamptz IS NULL OR at > %s::timestamptz)""", username, last_ok, last_ok)
         fi = one(cur, f"SELECT count(*) n, min(at) first FROM login_attempt WHERE ip=%s AND NOT ok AND at > {win}", ip) if ip else {'n': 0}
         blocked = fu['n'] >= LOCK_USER or fi['n'] >= LOCK_IP
+        need_code = bad_code = False
         if blocked:
             first = fu['first'] if fu['n'] >= LOCK_USER else fi['first']
             wait = one(cur, f"SELECT greatest(1, ceil(extract(epoch FROM (%s::timestamptz + interval '{LOCK_MINUTES} minutes' - now())) / 60))::int m", first)['m']
         else:
             u = one(cur, "SELECT * FROM app_user WHERE username=%s AND active", username)
             ok = bool(u) and password not in RETIRED and bcrypt.checkpw(password.encode(), u['password_hash'].encode())
-            cur.execute("INSERT INTO login_attempt(username, ip, ok) VALUES (%s,%s,%s)", (username, ip, ok))
+            if ok and ask_code and u['mfa_on']:
+                broken = u['mfa_key'] != mfa.key_id(SECRET)
+                need_code = not broken and not (code or '').strip()
+                if not broken and not need_code:
+                    ok = _use_code(cur, u, code.strip()); bad_code = not ok
+            if not need_code and not broken:       # half a sign-in is not a success: it must not reset the count of wrong codes
+                cur.execute("INSERT INTO login_attempt(username, ip, ok, at) VALUES (%s,%s,%s,clock_timestamp())", (username, ip, ok))
     if blocked:
-        raise HTTPException(429, f'Too many wrong passwords. Wait {wait} minute{"s" if wait != 1 else ""} and try again.')
+        raise HTTPException(429, f'Too many wrong passwords or codes. Wait {wait} minute{"s" if wait != 1 else ""} and try again.')
+    if broken:
+        raise HTTPException(403, "This login's two-step sign-in was set up on a server with a different MSB_SECRET, so its codes can't be checked here. "
+                                 f'On the office PC run: python set_password.py --reset-mfa {username}')
+    if need_code: raise NeedCode()
+    if bad_code: raise HTTPException(401, 'Wrong code, or it was already used. Wait for the next one and try again.')
     if not ok and password in RETIRED:
         raise HTTPException(401, 'The old sample password no longer works. Ask the owner to set a new password for you under Users & logins.')
     if not ok: raise HTTPException(401, 'Wrong username or password.')
     return u
 
 
-def ctx(request: Request, x_company: Optional[str] = Header(None)) -> Ctx:
+def signed_in(request: Request, x_company: Optional[str] = Header(None)) -> Ctx:
+    """Who is asking. Only the few endpoints an owner needs before two-step sign-in is on use this directly; everything else uses ctx."""
     ensure_schema()
     token = request.cookies.get(_cookie(request, _portal(request))[0])
     if not token: raise HTTPException(401, 'Please sign in.')
     with tx() as cur:
-        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, s.id AS sid FROM user_session s JOIN app_user u ON u.id=s.user_id
+        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, u.mfa_on, s.id AS sid, coalesce(s.confirmed_until > now(), false) AS confirmed FROM user_session s JOIN app_user u ON u.id=s.user_id
                          WHERE s.id=%s AND s.expires_at > now() AND u.active""", _sid(token))
         if not u: raise HTTPException(401, 'Please sign in.')
-        sid = u.pop('sid')
+        sid, mfa_on, confirmed = u.pop('sid'), u.pop('mfa_on'), u.pop('confirmed')
         cid = None
         if x_company and x_company != 'ALL':
             c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
             cid = c and c['id']
-    return Ctx(u, cid, sid)
+    return Ctx(u, cid, sid, mfa_on, confirmed)
+
+
+def _mfa_missing(c: Ctx):
+    return c.role == 'admin' and not c.mfa_on
+
+
+def ctx(c: Ctx = Depends(signed_in)) -> Ctx:
+    if _mfa_missing(c): raise HTTPException(403, 'Set up two-step sign-in first: the owner login needs it.')
+    return c
+
+
+def _confirmed(c: Ctx):
+    """For actions that affect the whole system: a session alone is not enough, the password and a code are asked for again."""
+    if not c.confirmed: raise HTTPException(428, "Confirm it's you: your password and a code are needed for this.")
 
 
 def company(c: Ctx = Depends(ctx)) -> Ctx:
@@ -231,6 +280,7 @@ class Login(BaseModel):
     username: str
     password: str
     portal: Optional[str] = None
+    code: Optional[str] = None           # from the authenticator app, when the login has two-step sign-in
 
 
 # each portal (separate page) only lets in its own roles; the owner can open all of them
@@ -245,12 +295,15 @@ PORTAL_NAME = {'admin': 'Office', 'sales': 'Field sales', 'pos': 'POS till'}
 @app.post('/api/login')
 def login(b: Login, request: Request, response: Response):
     ensure_schema()
-    u = verify_password(b.username, b.password, client_ip(request))
+    try:
+        u = verify_password(b.username, b.password, client_ip(request), b.code)
+    except NeedCode:
+        return {'mfa_required': True}        # nobody is signed in yet: the page asks for the code and sends everything again
     if b.portal and u['role'] not in PORTALS.get(b.portal, set()):
         home = next((p for p, roles in PORTALS.items() if u['role'] in roles), 'admin')
         raise HTTPException(403, f"This login is for the {PORTAL_NAME[home]} page (/{home}), not {PORTAL_NAME.get(b.portal, b.portal)}.")
     with tx() as cur:
-        start_session(cur, request, response, u['id'], b.portal)
+        start_session(cur, request, response, u['id'], b.portal, confirmed=u['mfa_on'])
     return {'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
@@ -266,13 +319,115 @@ def logout(request: Request, response: Response):
     return {'ok': True}
 
 
+def _mfa_state(cur, c: Ctx):
+    n = one(cur, "SELECT cardinality(mfa_recovery) n FROM app_user WHERE id=%s", c.user['id'])['n']
+    return {'on': c.mfa_on, 'setup_needed': _mfa_missing(c), 'codes_left': n if c.mfa_on else 0}
+
+
 @app.get('/api/me')
-def me(c: Ctx = Depends(ctx)):
+def me(c: Ctx = Depends(signed_in)):
     with tx() as cur:
+        two_step = _mfa_state(cur, c)
+        if two_step['setup_needed']:         # nothing about the business until the owner's login is protected
+            return {'user': c.user, 'permissions': [], 'sees_cost': False, 'companies': [], 'pos_company_id': None, 'mfa': two_step}
         comps = all_(cur, """SELECT id, code, name, currency_symbol, locked_until, source_system, imported_at, posting_method, fiscal_year_start,
                               first_period, cust_terms_days, cust_credit_limit, supp_terms_days FROM company ORDER BY id""")
     pos = next((x['id'] for x in comps if x['code'] == POS_COMPANY), comps[0]['id'] if comps else None)
-    return {'user': c.user, 'permissions': sorted(ROLES[c.role]), 'sees_cost': c.role in SEES_COST, 'companies': comps, 'pos_company_id': pos}
+    return {'user': c.user, 'permissions': sorted(ROLES[c.role]), 'sees_cost': c.role in SEES_COST, 'companies': comps, 'pos_company_id': pos, 'mfa': two_step}
+
+
+# ---------------- two-step sign-in ----------------
+class MfaStart(BaseModel):
+    password: Optional[str] = None
+
+
+class MfaCode(BaseModel):
+    code: str
+
+
+class Again(BaseModel):
+    password: str
+    code: Optional[str] = None
+
+
+def _verify_me(c: Ctx, request: Request, password, code=None, ask_code=True):
+    """Check the signed-in person's password (and code) again. Same limit on guessing as signing in."""
+    try:
+        verify_password(c.user['username'], password, client_ip(request), code, ask_code)
+    except NeedCode:
+        raise Rule('Type the code from your authenticator app as well.')
+    except HTTPException as e:
+        if e.status_code == 401: raise Rule('Your current password is wrong.' if not code else 'Wrong password, or a wrong or already used code.')
+        raise
+
+
+@app.post('/api/me/mfa/start')
+def mfa_start(b: MfaStart, request: Request, c: Ctx = Depends(signed_in)):
+    """Step 1: a fresh secret for the authenticator app. Nothing changes until a code from it is entered."""
+    if c.mfa_on: raise Rule('Two-step sign-in is already on.')
+    if not _mfa_missing(c): _verify_me(c, request, b.password or '', ask_code=False)
+    nonce = mfa.new_nonce(); key = mfa.secret(SECRET, nonce)
+    with tx() as cur:
+        cur.execute("UPDATE app_user SET mfa_nonce=%s, mfa_key=%s, mfa_last_step=0 WHERE id=%s AND NOT mfa_on", (nonce, mfa.key_id(SECRET), c.user['id']))
+    return {'secret': mfa.base32(key), 'qr': mfa.qr(mfa.uri(key, c.user['username']))}
+
+
+@app.post('/api/me/mfa/enable')
+def mfa_enable(b: MfaCode, request: Request, response: Response, c: Ctx = Depends(signed_in)):
+    """Step 2: the first code proves the app works. Turns it on, hands out recovery codes once, and ends other sessions."""
+    with tx() as cur:
+        u = one(cur, "SELECT * FROM app_user WHERE id=%s FOR UPDATE", c.user['id'])
+        if u['mfa_on']: raise Rule('Two-step sign-in is already on.')
+        step = u['mfa_nonce'] and mfa.match(mfa.secret(SECRET, u['mfa_nonce']), b.code, 0)
+        if not step: raise Rule("That code isn't right. Check that your phone's date and time are set automatically, then type the newest code.")
+        codes = mfa.new_recovery_codes()
+        cur.execute("UPDATE app_user SET mfa_on=true, mfa_last_step=%s, mfa_recovery=%s WHERE id=%s", (step, [mfa.recovery_hash(x) for x in codes], u['id']))
+        end_sessions(cur, u['id'])
+        start_session(cur, request, response, u['id'], confirmed=True)
+        engine.audit(cur, None, u['id'], 'user', u['id'], 'mfa_on', {})
+    return {'recovery_codes': codes}
+
+
+@app.post('/api/me/mfa/codes')
+def mfa_new_codes(b: Again, request: Request, c: Ctx = Depends(ctx)):
+    """Replace the recovery codes (the old ones stop working)."""
+    if not c.mfa_on: raise Rule('Two-step sign-in is off.')
+    _verify_me(c, request, b.password, b.code)
+    codes = mfa.new_recovery_codes()
+    with tx() as cur:
+        cur.execute("UPDATE app_user SET mfa_recovery=%s WHERE id=%s", ([mfa.recovery_hash(x) for x in codes], c.user['id']))
+        engine.audit(cur, None, c.user['id'], 'user', c.user['id'], 'mfa_new_codes', {})
+    return {'recovery_codes': codes}
+
+
+MFA_OFF = "UPDATE app_user SET mfa_on=false, mfa_nonce=NULL, mfa_key=NULL, mfa_last_step=0, mfa_recovery='{}'"
+
+
+@app.post('/api/me/mfa/disable')
+def mfa_disable(b: Again, request: Request, c: Ctx = Depends(ctx)):
+    if c.role == 'admin': raise Rule('The owner login must keep two-step sign-in.')
+    if not c.mfa_on: raise Rule('Two-step sign-in is off.')
+    _verify_me(c, request, b.password, b.code)
+    with tx() as cur:
+        cur.execute(MFA_OFF + " WHERE id=%s", (c.user['id'],))
+        engine.audit(cur, None, c.user['id'], 'user', c.user['id'], 'mfa_off', {})
+    return {'ok': True}
+
+
+@app.post('/api/me/confirm')
+def confirm_me(b: Again, request: Request, c: Ctx = Depends(ctx)):
+    """Password and code again, before an action that affects the whole system. Holds for a few minutes, for this session only."""
+    if not c.mfa_on: raise Rule('Turn on two-step sign-in first.')
+    _verify_me(c, request, b.password, b.code)
+    with tx() as cur:
+        cur.execute("UPDATE user_session SET confirmed_until = now() + make_interval(mins => %s) WHERE id=%s", (CONFIRM_MINUTES, c.sid))
+    return {'ok': True}
+
+
+def _drop_foreign_mfa(cur):
+    """After loading a backup made on a server with another MSB_SECRET: those codes can't be checked here, so two-step
+    sign-in starts again (owners are made to set it up at their next sign-in)."""
+    cur.execute(MFA_OFF + " WHERE mfa_nonce IS NOT NULL AND mfa_key IS DISTINCT FROM %s", (mfa.key_id(SECRET),))
 
 
 # ---------------- master data ----------------
@@ -1423,17 +1578,22 @@ def start_companies():
 class CreateWithOwner(NewCompany):
     owner_username: str
     owner_password: str
+    owner_code: Optional[str] = None
 
 
 @app.post('/api/start/create')
 def start_create(b: CreateWithOwner, request: Request, response: Response):
     """Start screen, "Create a new company" on a set-up system: the wizard is filled in first, then the owner signs in to create it."""
     ensure_schema()
-    u = verify_password(b.owner_username, b.owner_password, client_ip(request))
+    try:
+        u = verify_password(b.owner_username, b.owner_password, client_ip(request), b.owner_code)
+    except NeedCode:
+        raise HTTPException(401, 'Type the code from your authenticator app as well.')
     if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
+    if not u['mfa_on']: raise HTTPException(403, 'Sign in once on the start screen first to set up two-step sign-in for the owner login.')
     with tx() as cur:
         made = _create_company(cur, b, u['id'])
-        start_session(cur, request, response, u['id'], 'admin')
+        start_session(cur, request, response, u['id'], 'admin', confirmed=True)
     return {**made, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
@@ -1607,7 +1767,7 @@ class EditUser(BaseModel):
 def list_users(c: Ctx = Depends(ctx)):
     _owner(c)
     with tx() as cur:
-        rows = all_(cur, "SELECT id, username, full_name, role, active FROM app_user ORDER BY active DESC, role, username")
+        rows = all_(cur, "SELECT id, username, full_name, role, active, mfa_on FROM app_user ORDER BY active DESC, role, username")
     return {'users': rows, 'roles': ROLE_NAMES, 'portals': {r: [p for p, roles in PORTALS.items() if r in roles] for r in ROLE_NAMES}}
 
 
@@ -1618,6 +1778,7 @@ def add_user(b: NewUser, c: Ctx = Depends(ctx)):
     _check_login(u, b.password)
     if b.role not in ROLE_NAMES: raise Rule('Choose a role.')
     if not b.full_name.strip(): raise Rule("Enter the person's name.")
+    if b.role == 'admin': _confirmed(c)          # otherwise a stolen session could make itself an owner login of its own
     with tx() as cur:
         if one(cur, "SELECT 1 FROM app_user WHERE username=%s", u): raise Rule(f'The username "{u}" is already taken.')
         uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s) RETURNING id",
@@ -1634,6 +1795,7 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
     with tx() as cur:
         u = one(cur, "SELECT * FROM app_user WHERE id=%s", uid)
         if not u: raise HTTPException(404)
+        if (b.role == 'admin') != (u['role'] == 'admin') or (u['role'] == 'admin' and uid != c.user['id'] and (b.password or b.active != u['active'])): _confirmed(c)
         if b.password: _check_login(u['username'], b.password)
         if uid == c.user['id'] and b.password: raise Rule('Change your own password from the menu under your name (it asks for the current one).')
         if uid == c.user['id'] and (b.role != 'admin' or not b.active):
@@ -1650,6 +1812,19 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
     return {'ok': True}
 
 
+@app.post('/api/users/{uid}/mfa-reset')
+def reset_user_mfa(uid: int, c: Ctx = Depends(ctx)):
+    """Someone lost their phone and recovery codes: the owner turns their two-step sign-in off and signs them out everywhere."""
+    _owner(c); _confirmed(c)
+    if uid == c.user['id']: raise Rule('Use a recovery code for your own login, or run set_password.py --reset-mfa on the office PC.')
+    with tx() as cur:
+        if not one(cur, "SELECT 1 FROM app_user WHERE id=%s", uid): raise HTTPException(404)
+        cur.execute(MFA_OFF + " WHERE id=%s", (uid,))
+        end_sessions(cur, uid)
+        engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'mfa_reset', {})
+    return {'ok': True}
+
+
 class MyPassword(BaseModel):
     current: str
     new: str
@@ -1658,11 +1833,7 @@ class MyPassword(BaseModel):
 @app.put('/api/me/password')
 def change_my_password(b: MyPassword, request: Request, response: Response, c: Ctx = Depends(ctx)):
     _check_login(c.user['username'], b.new)
-    try:
-        verify_password(c.user['username'], b.current, client_ip(request))
-    except HTTPException as e:
-        if e.status_code == 401: raise Rule('Your current password is wrong.')
-        raise
+    _verify_me(c, request, b.current, ask_code=False)
     with tx() as cur:
         cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.new.encode(), bcrypt.gensalt()).decode(), c.user['id']))
         end_sessions(cur, c.user['id'])
@@ -1674,7 +1845,7 @@ def change_my_password(b: MyPassword, request: Request, response: Response, c: C
 @app.get('/api/admin/backup')
 def download_backup(c: Ctx = Depends(ctx)):
     import backup, json
-    _owner(c)
+    _owner(c); _confirmed(c)
     with tx() as cur:
         data = backup.dump(cur)
         engine.audit(cur, c.cid, c.user['id'], 'system', 0, 'backup', data['summary'])
@@ -1686,7 +1857,7 @@ def download_backup(c: Ctx = Depends(ctx)):
 @app.post('/api/admin/restore')
 async def restore_backup(request: Request, response: Response, c: Ctx = Depends(ctx)):
     import backup
-    _owner(c)
+    _owner(c); _confirmed(c)
     try:
         data = await request.json()
     except Exception:
@@ -1694,7 +1865,7 @@ async def restore_backup(request: Request, response: Response, c: Ctx = Depends(
     try:
         with tx() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(724003)")
-            counts = backup.load(cur, data)
+            counts = backup.load(cur, data); _drop_foreign_mfa(cur)
     except ValueError as e:
         raise Rule(str(e))
     clear_cookie(request, response)          # restoring ends every session, this one too
@@ -1708,7 +1879,7 @@ def _first_run_load(data):
         with tx() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(724002)")
             if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
-            counts = backup.load(cur, data)
+            counts = backup.load(cur, data); _drop_foreign_mfa(cur)
     except ValueError as e:
         raise Rule(str(e))
     return {'ok': True, 'restored': counts, 'summary': data.get('summary')}
@@ -1748,7 +1919,7 @@ class DeleteCompanyIn(BaseModel):
 def delete_company(b: DeleteCompanyIn, c: Ctx = Depends(company)):
     """Owner only: delete the open company and all its data. Other companies and the logins stay."""
     import backup
-    _owner(c)
+    _owner(c); _confirmed(c)
     with tx() as cur:
         co = one(cur, "SELECT id, name FROM company WHERE id=%s", c.cid)
         if b.confirm_name.strip().lower() != co['name'].strip().lower():
@@ -2078,7 +2249,7 @@ class ResetIn(BaseModel):
 def reset_system(b: ResetIn, request: Request, response: Response, c: Ctx = Depends(ctx)):
     """Deletes everything (companies, documents, logins). The next visit runs the first-time setup again."""
     import backup
-    _owner(c)
+    _owner(c); _confirmed(c)
     if b.confirm.strip() != 'RESET': raise Rule('Type RESET in capitals to confirm.')
     with tx() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(724003)")

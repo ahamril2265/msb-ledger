@@ -13,7 +13,7 @@ try:
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
-    tok = lambda u: kit.token(c.post('/api/login', json={'username': u, 'password': kit.PW}))
+    tok = lambda u: kit.token(kit.login(c, u))
     me = c.get('/api/me', headers=kit.bearer(tok('owner'))).json()
     cid = {x['code']: str(x['id']) for x in me['companies']}
     H = {u: {**kit.bearer(tok(u)), 'X-Company': cid['ROCKWIN']} for u in ('owner', 'books', 'counter', 'store')}
