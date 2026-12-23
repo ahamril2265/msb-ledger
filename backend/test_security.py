@@ -50,6 +50,33 @@ def other_sites():
     check('our own pages work', c.post('/api/logout', headers={**h, 'Origin': 'http://testserver'}).status_code == 200)
 
 
+PUBLIC = {('get', '/api/setup/status'), ('get', '/api/setup/options'), ('get', '/api/start/companies'), ('post', '/api/start/create'), ('post', '/api/login'),
+          ('post', '/api/logout'), ('post', '/api/setup/unlock'), ('post', '/api/setup/first'), ('post', '/api/setup/restore'), ('post', '/api/setup/sample')}
+
+
+def everything_needs_a_sign_in():
+    import re
+    routes = [(m, p) for p, ms in main.app.openapi()['paths'].items() if p.startswith('/api/') for m in ms]
+    check('there are routes to check', len(routes) > 60, len(routes))
+    open_ = {(m, p) for m, p in routes if (m, p) not in PUBLIC and
+             c.request(m, re.sub(r'\{[^}]+\}', '1', p), json={} if m != 'get' else None).status_code != 401}
+    check('every route outside the short public list refuses a visitor who is not signed in', not open_, open_)
+    check('no sign-up route exists', not [p for _, p in routes if re.search('sign-?up|register', p)])
+
+
+def company_money():
+    """H4: the dashboard shows the bank balance, debts and profit of every company."""
+    for u in ('till1', 'ali', 'store', 'counter'):
+        h = kit.sign_in(c, u); cid = str(c.get('/api/me', headers=h).json()['companies'][0]['id'])
+        rs = [c.get('/api/reports/dashboard' + q, headers={**h, 'X-Company': cid}).status_code for q in ('', '?company=ALL')]
+        check(f'{u} cannot read the dashboard, for one company or all', rs == [403, 403], rs)
+        rs = {n: c.get('/api/reports/' + n, headers={**h, 'X-Company': cid}).status_code for n in ('trial-balance', 'profit-loss', 'balance-sheet', 'ageing', 'something-new')}
+        check(f'{u} cannot read the accounts either, nor any report added later without a rule', set(rs.values()) == {403}, rs)
+    for u in ('owner', 'books'):
+        d = c.get('/api/reports/dashboard?company=ALL', headers=O if u == 'owner' else kit.sign_in(c, u))
+        check(f'{u} still gets the full dashboard', d.status_code == 200 and {'cash_bank', 'gross_profit', 'stock_value'} <= set(d.json()), d.text[:200])
+
+
 def old_sessions():
     """Runs last: replaces the whole system."""
     global O
@@ -71,7 +98,7 @@ try:
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
     O = kit.sign_in(c, 'owner')
-    for t in (sessions, other_sites, old_sessions): t()
+    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, old_sessions): t()
 finally:
     for n, ok, d in R: print(('  ok   ' if ok else '  FAIL ') + n + (f'\n         -> {d}' if d else ''))
     print(f'{sum(o for _, o, _ in R)}/{len(R)} passed, {sum(not o for _, o, _ in R)} failed')

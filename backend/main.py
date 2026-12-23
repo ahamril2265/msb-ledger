@@ -2128,9 +2128,11 @@ def _scope(c: Ctx, company_param: Optional[str]):
 
 @app.get('/api/reports/{name}')
 def report(name: str, request: Request, c: Ctx = Depends(ctx)):
-    perm = {'dashboard': None, 'sales-by-item': 'reports_sales', 'sales-by-customer': 'reports_sales', 'stock-value': 'reports_stock',
+    # Anything not listed needs accounting access (owner and bookkeeper). That includes the dashboard: it shows the bank balance,
+    # what customers owe and the profit, for every company.
+    perm = {'sales-by-item': 'reports_sales', 'sales-by-customer': 'reports_sales', 'stock-value': 'reports_stock',
             'low-stock': 'stock_view', 'customer-statement': 'receipts'}.get(name, 'accounting')
-    if perm: c.need(perm)
+    c.need(perm)
     p = dict(request.query_params)
     scope = _scope(c, p.pop('company', None))
     if name == 'pos-shifts':
@@ -2140,8 +2142,6 @@ def report(name: str, request: Request, c: Ctx = Depends(ctx)):
     if not fn: raise HTTPException(404)
     with tx() as cur:
         out = fn(cur, scope, **p)
-    if name == 'dashboard' and c.role not in SEES_COST:
-        out.pop('gross_profit', None); out.pop('stock_value', None)
     return out
 
 

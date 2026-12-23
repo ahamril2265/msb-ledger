@@ -150,8 +150,7 @@ def t_roles():
     check('counter: cannot post a journal', new_doc('counter', {'doc_type': 'JE', 'lines': []}).status_code == 403)
     check('counter: cannot receive goods', g('counter', '/api/documents?type=GR') == 403)
     check('counter: no cost on items', 'avg_cost' not in c.get('/api/items?q=A1013', headers=hdr('counter')).json()[0])
-    d = c.get('/api/reports/dashboard', headers=hdr('counter'))
-    check('counter: dashboard hides profit and stock value', d.status_code == 200 and 'gross_profit' not in d.json() and 'stock_value' not in d.json())
+    check('counter: no dashboard (bank balance, profit)', c.get('/api/reports/dashboard', headers=hdr('counter')).status_code == 403)
     # store
     check('store: can list goods received', g('store', '/api/documents?type=GR') == 200)
     check('store: can list stock adjustments', g('store', '/api/documents?type=AJ') == 200)
