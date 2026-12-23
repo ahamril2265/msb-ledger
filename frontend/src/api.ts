@@ -9,7 +9,6 @@ export interface Me { user: User; permissions: string[]; sees_cost: boolean; com
 /** Which page (portal) we're on: /admin, /sales or /pos. Each keeps its own sign-in, so they can run side by side. */
 export type Portal = 'admin' | 'sales' | 'pos'
 export const PORTAL: Portal | null = (['admin', 'sales', 'pos'] as const).find(p => window.location.pathname === '/' + p || window.location.pathname.startsWith('/' + p + '/')) ?? null
-const TOKEN = 'msb.token.' + (PORTAL ?? 'none')
 const COMPANY = 'msb.company.' + (PORTAL ?? 'none')
 
 // the setup code typed on an empty system: kept in memory only, gone when the page closes
@@ -17,25 +16,38 @@ let setupCode = ''
 
 export const session = {
   setSetupCode: (c: string) => { setupCode = c },
-  token: () => localStorage.getItem(TOKEN),
-  setToken: (t: string | null) => (t ? localStorage.setItem(TOKEN, t) : localStorage.removeItem(TOKEN)),
   company: () => localStorage.getItem(COMPANY) || '',
   setCompany: (c: string) => localStorage.setItem(COMPANY, c),
 }
 
+// Sign-ins used to be kept here, readable by any script. They are HttpOnly cookies now; remove what older versions left behind.
+for (const k of Object.keys(localStorage)) if (k.startsWith('msb.token.')) localStorage.removeItem(k)
+
 export class ApiError extends Error { status: number; constructor(m: string, s: number) { super(m); this.status = s } }
 
-export async function api<T = any>(path: string, opts: { method?: string; body?: any; company?: string; quiet?: boolean } = {}): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Client': 'msb-2' }   // see clear_stale_copies in main.py
-  const t = session.token()
-  if (t) headers.Authorization = 'Bearer ' + t
+type Opts = { method?: string; body?: any; company?: string }
+
+/** One request to the server. The browser adds the sign-in cookie; X-Portal says which page's sign-in to use. */
+function send(path: string, opts: Opts = {}) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Client': 'msb-2', 'X-Portal': PORTAL ?? 'admin' }   // see same_site_only in main.py
   const c = opts.company ?? session.company()
   if (c) headers['X-Company'] = c
   if (setupCode && path.startsWith('/setup/')) headers['X-Setup-Code'] = setupCode
-  const res = await fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, body: opts.body ? JSON.stringify(opts.body) : undefined })
+  return fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, credentials: 'same-origin', body: opts.body ? JSON.stringify(opts.body) : undefined })
+}
+
+/** Fetch a file and save it under the name the server gives it. */
+export async function download(path: string, fallbackName: string) {
+  const r = await send(path)
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Could not create the file.')
+  const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || fallbackName
+  const url = URL.createObjectURL(await r.blob()); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url)
+}
+
+export async function api<T = any>(path: string, opts: { method?: string; body?: any; company?: string; quiet?: boolean } = {}): Promise<T> {
+  const res = await send(path, opts)
   // an expired sign-in sends you back to sign in; a wrong password typed into a form (sign-in, start screen) just shows its error
-  if (res.status === 401 && path !== '/login' && !path.startsWith('/start/') && !path.startsWith('/setup/')) {
-    session.setToken(null)
+  if (res.status === 401 && path !== '/login' && path !== '/me' && !path.startsWith('/start/') && !path.startsWith('/setup/')) {
     window.location.href = `/${PORTAL ?? 'admin'}/login`
   }
   const data = await res.json().catch(() => ({}))

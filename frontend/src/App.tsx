@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { Box, Button, Center, Loader, Stack, Text } from '@mantine/core'
 import { useApp } from './app-context'
-import { session, PORTAL } from './api'
+import { PORTAL } from './api'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
@@ -35,7 +35,7 @@ export default function App() {
   // brand-new system (no logins yet): run the setup wizard before any sign-in; it creates the owner login at the end
   const [firstRun, setFirstRun] = useState<boolean | null>(null); const [codeNeeded, setCodeNeeded] = useState(false)
   useEffect(() => {
-    fetch('/api/setup/status', { headers: { 'X-Client': 'msb-2' } }).then(r => r.json()).then(d => { if (d.first_run) session.setToken(null); setCodeNeeded(!!d.code_needed); setFirstRun(!!d.first_run) }).catch(() => setFirstRun(false))
+    fetch('/api/setup/status', { headers: { 'X-Client': 'msb-2' } }).then(r => r.json()).then(d => { setCodeNeeded(!!d.code_needed); setFirstRun(!!d.first_run) }).catch(() => setFirstRun(false))
   }, [])
   if (firstRun === null) return <Center h="100vh"><Loader /></Center>
   if (firstRun) return portal === 'admin'
@@ -43,8 +43,8 @@ export default function App() {
     : <Center h="100vh" p="md"><Stack align="center"><Text ta="center">MSB Ledger hasn't been set up yet. Open the Office page to set up the company and the owner login.</Text>
         <Button component="a" href="/admin">Go to the Office page</Button></Stack></Center>
   // the Office page opens on the Peachtree-style start screen; the other pages go straight to their sign-in
-  if (!session.token()) return portal === 'admin' ? <StartScreen setUp /> : <Routes><Route path="*" element={<Login />} /></Routes>
-  if (!me) return <Center h="100vh"><Loader /></Center>
+  if (me === undefined) return <Center h="100vh"><Loader /></Center>
+  if (!me) return portal === 'admin' ? <StartScreen setUp /> : <Routes><Route path="*" element={<Login />} /></Routes>
   if (!ALLOWED[portal].includes(me.user.role)) return (
     <Center h="100vh"><Stack align="center"><Text>{me.user.full_name} can't use this page.</Text><Button onClick={logout}>Sign in as someone else</Button></Stack></Center>
   )

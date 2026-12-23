@@ -13,10 +13,10 @@ try:
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
-    tok = lambda u: c.post('/api/login', json={'username': u, 'password': kit.PW}).json()['token']
-    me = c.get('/api/me', headers={'Authorization': 'Bearer ' + tok('owner')}).json()
+    tok = lambda u: kit.token(c.post('/api/login', json={'username': u, 'password': kit.PW}))
+    me = c.get('/api/me', headers=kit.bearer(tok('owner'))).json()
     cid = {x['code']: str(x['id']) for x in me['companies']}
-    H = {u: {'Authorization': 'Bearer ' + tok(u), 'X-Company': cid['ROCKWIN']} for u in ('owner', 'books', 'counter', 'store')}
+    H = {u: {**kit.bearer(tok(u)), 'X-Company': cid['ROCKWIN']} for u in ('owner', 'books', 'counter', 'store')}
     today = str(datetime.date.today())
     acc = lambda who='books', q='?all=1': {a['code']: a for a in c.get('/api/accounts' + q, headers=H[who]).json()}
     new = lambda body, who='books': c.post('/api/accounts', headers=H[who], json=body)

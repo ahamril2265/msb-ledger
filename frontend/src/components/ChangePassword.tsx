@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Group, Modal, PasswordInput, Stack } from '@mantine/core'
-import { api, ok, session } from '../api'
+import { api, ok } from '../api'
 
 /** Anyone signed in can change their own password (they must know the current one). */
 export default function ChangePassword({ opened, onClose }: { opened: boolean; onClose: () => void }) {
@@ -11,8 +11,7 @@ export default function ChangePassword({ opened, onClose }: { opened: boolean; o
     if (f.new !== f.again) return setErr('The two new passwords are different.')
     setBusy(true)
     try {
-      const r = await api<{ token: string }>('/me/password', { method: 'PUT', body: { current: f.current, new: f.new } })
-      session.setToken(r.token)                 // stay signed in here; other sessions of this login are signed out
+      await api('/me/password', { method: 'PUT', body: { current: f.current, new: f.new } })
       ok('Password changed. Any other place you were signed in has been signed out.'); close()
     } finally { setBusy(false) }
   }

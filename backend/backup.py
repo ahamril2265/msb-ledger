@@ -8,6 +8,7 @@ from decimal import Decimal
 from psycopg.types.json import Jsonb
 
 FORMAT = 'msb-ledger-backup'
+NOT_KEPT = {'user_session'}          # open sign-ins are never written to a backup, nor read from one
 VERSION = 1
 
 
@@ -43,6 +44,7 @@ def _json(v):
 def dump(cur):
     out = {'format': FORMAT, 'version': VERSION, 'created_at': datetime.datetime.now(datetime.timezone.utc).isoformat(), 'tables': {}}
     for t in tables(cur):
+        if t in NOT_KEPT: continue
         out['tables'][t] = [{k: _json(v) for k, v in r.items()} for r in cur.execute(f'SELECT * FROM "{t}" ORDER BY 1').fetchall()]
     out['summary'] = {
         'companies': [r['name'] for r in out['tables'].get('company', [])],
@@ -70,7 +72,7 @@ def load(cur, data):
     counts = {}
     for t in order:
         rows = data['tables'].get(t) or []
-        if not rows: continue
+        if not rows or t in NOT_KEPT: continue
         cols_db = {r['column_name']: r['data_type'] for r in cur.execute(
             "SELECT column_name, data_type FROM information_schema.columns WHERE table_schema='public' AND table_name=%s", (t,)).fetchall()}
         cols = [c for c in rows[0] if c in cols_db]          # a backup from an older version may lack newer columns (they get defaults)

@@ -8,7 +8,7 @@ import {
   IconBuildingSkyscraper, IconBuildingStore, IconCheck, IconDoorEnter, IconFileSpreadsheet, IconCalendar, IconListDetails,
   IconScale, IconSend, IconTruck, IconTool, IconBuildingFactory2, IconBackhoe, IconBriefcase, IconUserShield,
 } from '@tabler/icons-react'
-import { api, ok, session } from '../api'
+import { api, ok } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
 import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 import { useApp } from '../app-context'
@@ -88,14 +88,13 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
       const { fy_year, first_month, first_year, owner_password2, owner_full_name, owner_username, owner_password, staff_logins, ...company } = f
       const body = { ...company, first_period: firstPeriod, copy_from: f.chart_method === 'copy' ? f.copy_from : null }
       if (firstRun) {
-        const r = await api<{ id: number; code: string; accounts: number; token: string; staff: NewLogin[] }>('/setup/first',
+        const r = await api<{ id: number; code: string; accounts: number; staff: NewLogin[] }>('/setup/first',
           { body: { ...body, owner_full_name, owner_username: owner_username.trim().toLowerCase(), owner_password, staff_logins } })
-        session.setToken(r.token); await reload()          // signed in as the new owner
+        await reload()                                     // signed in as the new owner
         setDone(r)
       } else if (ownerSignIn) {
-        const r = await api<{ id: number; code: string; accounts: number; token: string }>('/start/create',
+        const r = await api<{ id: number; code: string; accounts: number }>('/start/create',
           { body: { ...body, owner_username: owner_username.trim().toLowerCase(), owner_password }, quiet: true }).catch(e => { setErr(e.message); throw e })
-        session.setToken(r.token)                            // the owner is now signed in
         setDone(r)
       } else {
         setDone(await api<{ id: number; code: string; accounts: number }>('/companies', { body }))

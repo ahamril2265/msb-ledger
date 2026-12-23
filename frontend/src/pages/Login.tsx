@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Alert, Anchor, Box, Button, Center, Paper, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core'
 import ThemeToggle from '../components/ThemeToggle'
-import { api, session, PORTAL } from '../api'
+import { api, PORTAL } from '../api'
 
 const INFO = {
   admin: { title: 'Office', sub: 'Sales, inventory and accounting' },
@@ -19,7 +19,6 @@ export function SignInForm({ onSignedIn, check, submitLabel = 'Sign in' }: { onS
       const r = await api('/login', { body: { username: u, password: p, portal }, quiet: true })
       const problem = check?.(r.user)
       if (problem) { setErr(problem); return }
-      session.setToken(r.token)
       if (onSignedIn) onSignedIn(r.user); else window.location.href = '/' + portal + '/'
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }

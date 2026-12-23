@@ -7,8 +7,9 @@ dependencies = [
     "fastapi>=0.110",
     "pydantic>=2",
     "psycopg[binary]>=3.1",
-    "pyjwt>=2.8",
     "bcrypt>=4",
+    "reportlab>=4",
+    "openpyxl>=3.1",
 ]
 # The SQL Account importer also needs `firebird-driver`; it only runs on the office PC (see DEPLOY.md).
 

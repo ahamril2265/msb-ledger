@@ -5,7 +5,7 @@ import { notifications } from '@mantine/notifications'
 const notifyErr = (message: string) => notifications.show({ color: 'red', title: 'Not done', message })
 import { DateInput } from '@mantine/dates'
 import { IconBuildingPlus, IconChevronRight, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
-import { api, ok, session } from '../api'
+import { api, ok, session, download as saveFile } from '../api'
 import { codeFirstFilter } from '../components/Pickers'
 import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
 
@@ -183,10 +183,7 @@ function BackupReset() {
   const download = async () => {
     setBusy('backup')
     try {
-      const r = await fetch('/api/admin/backup', { headers: { Authorization: 'Bearer ' + session.token(), 'X-Client': 'msb-2' } })
-      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Backup failed.')
-      const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || 'msb-ledger-backup.json'
-      const url = URL.createObjectURL(await r.blob()); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url)
+      await saveFile('/admin/backup', 'msb-ledger-backup.json')
       ok('Backup downloaded')
     } catch (e: any) { notifyErr(e.message) } finally { setBusy('') }
   }
@@ -202,12 +199,12 @@ function BackupReset() {
     setBusy('restore')
     try {
       await api('/admin/restore', { body: file.data })
-      session.setToken(null); window.location.href = '/admin/login?restored=1'
+      window.location.href = '/admin/login?restored=1'
     } finally { setBusy('') }
   }
   const reset = async () => {
     setBusy('reset')
-    try { await api('/admin/reset', { body: { confirm: typed } }); session.setToken(null); window.location.href = '/admin' } finally { setBusy('') }
+    try { await api('/admin/reset', { body: { confirm: typed } }); window.location.href = '/admin' } finally { setBusy('') }
   }
   const sm = file?.data.summary
   return (

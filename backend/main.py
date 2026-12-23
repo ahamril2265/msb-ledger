@@ -1,11 +1,12 @@
 """MSB Ledger API.  Run:  uvicorn main:app --port 8040"""
-import datetime, hmac, os, re, sys
+import datetime, hashlib, hmac, os, re, secrets, sys
 # make the sibling modules (db, engine, ...) importable however the app is loaded: `uvicorn main:app` from backend/,
 # or `backend.main:app` from the project root as Vercel does
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from decimal import Decimal
 from typing import Optional
-import bcrypt, jwt
+from urllib.parse import urlsplit
+import bcrypt
 import envfile  # noqa: F401  (reads ../.env first)
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
 from fastapi.responses import JSONResponse, FileResponse, Response
@@ -74,6 +75,21 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+# ---------------- requests from other sites ----------------
+@app.middleware('http')
+async def same_site_only(request: Request, call_next):
+    """The sign-in is a cookie, which browsers attach by themselves, so every change must provably come from our own pages:
+    they send X-Client (another site cannot add a header without permission, which this server never gives), and the Origin
+    must be this site. The cookie is SameSite=Strict as well."""
+    if request.method not in ('GET', 'HEAD', 'OPTIONS') and request.url.path.startswith('/api/'):
+        h = request.headers
+        origin = h.get('origin')
+        ours = {h.get('host'), h.get('x-forwarded-host')} - {None}
+        if not h.get('x-client') or (origin and urlsplit(origin).netloc not in ours):
+            return JSONResponse({'detail': 'This request did not come from MSB Ledger. Reload the page and try again.'}, status_code=403)
+    return await call_next(request)
+
+
 # ---------------- stale browser copies ----------------
 @app.middleware('http')
 async def clear_stale_copies(request: Request, call_next):
@@ -102,8 +118,9 @@ def ensure_schema():
 
 # ---------------- auth & context ----------------
 class Ctx:
-    def __init__(self, user, company_id):
+    def __init__(self, user, company_id, sid=None):
         self.user, self.cid = user, company_id
+        self.sid = sid                                    # this session's row in user_session
         self.role = user['role']
 
     def can(self, perm):
@@ -115,11 +132,42 @@ class Ctx:
             raise HTTPException(403, "You don't have permission for this.")
 
 
-def issue_token(u):
-    """Signed sign-in token for 12 hours. 'v' is the login's token_version: changing the password bumps it, which ends
-    every other session of that login straight away."""
-    return jwt.encode({'uid': u['id'], 'v': u.get('token_version') or 0,
-                       'exp': datetime.datetime.utcnow() + datetime.timedelta(hours=12)}, SECRET, algorithm='HS256')
+# A sign-in is a random id in a cookie the page's scripts can't read; the database keeps only its keyed hash. Ending a session
+# is deleting its row, so signing out, a new password, a new role, switching a login off, a restore and a reset all work at once.
+SESSION_HOURS = 12
+
+
+def _sid(token):
+    return hmac.new(SECRET.encode(), token.encode(), hashlib.sha256).hexdigest()
+
+
+def _portal(request: Request, asked=None):
+    """Office, field sales and till each keep their own sign-in, so they can be open side by side in one browser."""
+    p = asked or request.headers.get('x-portal')
+    return p if p in PORTALS else 'admin'
+
+
+def _cookie(request: Request, portal):
+    https = bool(os.environ.get('VERCEL')) or request.url.scheme == 'https' or request.headers.get('x-forwarded-proto') == 'https'
+    return ('__Host-' if https else '') + 'msb_' + portal, https
+
+
+def start_session(cur, request: Request, response: Response, user_id, portal=None):
+    """A new session id on every sign-in, sent as an HttpOnly, SameSite=Strict (and on https, Secure) cookie."""
+    token = secrets.token_urlsafe(32)
+    cur.execute("DELETE FROM user_session WHERE expires_at < now()")
+    cur.execute("INSERT INTO user_session(id, user_id, expires_at) VALUES (%s,%s,now() + make_interval(hours => %s))", (_sid(token), user_id, SESSION_HOURS))
+    name, https = _cookie(request, _portal(request, portal))
+    response.set_cookie(name, token, max_age=SESSION_HOURS * 3600, path='/', secure=https, httponly=True, samesite='strict')
+
+
+def clear_cookie(request: Request, response: Response):
+    name, https = _cookie(request, _portal(request))
+    response.delete_cookie(name, path='/', secure=https, httponly=True, samesite='strict')
+
+
+def end_sessions(cur, user_id):
+    cur.execute("DELETE FROM user_session WHERE user_id=%s", (user_id,))
 
 
 LOCK_USER, LOCK_IP, LOCK_MINUTES = 5, 30, 15
@@ -158,21 +206,20 @@ def verify_password(username, password, ip):
     return u
 
 
-def ctx(authorization: str = Header(''), x_company: Optional[str] = Header(None)) -> Ctx:
+def ctx(request: Request, x_company: Optional[str] = Header(None)) -> Ctx:
     ensure_schema()
-    try:
-        tok = jwt.decode(authorization.removeprefix('Bearer '), SECRET, algorithms=['HS256'])
-        uid = tok['uid']
-    except Exception:
-        raise HTTPException(401, 'Please sign in.')
+    token = request.cookies.get(_cookie(request, _portal(request))[0])
+    if not token: raise HTTPException(401, 'Please sign in.')
     with tx() as cur:
-        u = one(cur, "SELECT id, username, full_name, role, token_version FROM app_user WHERE id=%s AND active", uid)
-        if not u or tok.get('v', 0) != u.pop('token_version'): raise HTTPException(401, 'Please sign in.')
+        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, s.id AS sid FROM user_session s JOIN app_user u ON u.id=s.user_id
+                         WHERE s.id=%s AND s.expires_at > now() AND u.active""", _sid(token))
+        if not u: raise HTTPException(401, 'Please sign in.')
+        sid = u.pop('sid')
         cid = None
         if x_company and x_company != 'ALL':
             c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
             cid = c and c['id']
-    return Ctx(u, cid)
+    return Ctx(u, cid, sid)
 
 
 def company(c: Ctx = Depends(ctx)) -> Ctx:
@@ -196,13 +243,27 @@ PORTAL_NAME = {'admin': 'Office', 'sales': 'Field sales', 'pos': 'POS till'}
 
 
 @app.post('/api/login')
-def login(b: Login, request: Request):
+def login(b: Login, request: Request, response: Response):
     ensure_schema()
     u = verify_password(b.username, b.password, client_ip(request))
     if b.portal and u['role'] not in PORTALS.get(b.portal, set()):
         home = next((p for p, roles in PORTALS.items() if u['role'] in roles), 'admin')
         raise HTTPException(403, f"This login is for the {PORTAL_NAME[home]} page (/{home}), not {PORTAL_NAME.get(b.portal, b.portal)}.")
-    return {'token': issue_token(u), 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+    with tx() as cur:
+        start_session(cur, request, response, u['id'], b.portal)
+    return {'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+
+
+@app.post('/api/logout')
+def logout(request: Request, response: Response):
+    """Ends this sign-in on the server too, so a copied cookie is worthless afterwards. Fine to call when already signed out."""
+    ensure_schema()
+    token = request.cookies.get(_cookie(request, _portal(request))[0])
+    if token:
+        with tx() as cur:
+            cur.execute("DELETE FROM user_session WHERE id=%s", (_sid(token),))
+    clear_cookie(request, response)
+    return {'ok': True}
 
 
 @app.get('/api/me')
@@ -1365,14 +1426,15 @@ class CreateWithOwner(NewCompany):
 
 
 @app.post('/api/start/create')
-def start_create(b: CreateWithOwner, request: Request):
+def start_create(b: CreateWithOwner, request: Request, response: Response):
     """Start screen, "Create a new company" on a set-up system: the wizard is filled in first, then the owner signs in to create it."""
     ensure_schema()
     u = verify_password(b.owner_username, b.owner_password, client_ip(request))
     if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
     with tx() as cur:
         made = _create_company(cur, b, u['id'])
-    return {**made, 'token': issue_token(u), 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
+        start_session(cur, request, response, u['id'], 'admin')
+    return {**made, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
 @app.get('/api/setup/status')
@@ -1468,7 +1530,7 @@ class FirstRun(NewCompany):
 
 
 @app.post('/api/setup/first')
-def first_run(b: FirstRun, request: Request):
+def first_run(b: FirstRun, request: Request, response: Response):
     """Only on a brand-new system, with the setup code: sets up the first company and creates the owner's login."""
     _setup_gate(request)
     u = b.owner_username.strip().lower()
@@ -1488,9 +1550,9 @@ def first_run(b: FirstRun, request: Request):
                 pw = new_password(); staff.append((un, role, pw))
                 cur.execute("INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,%s)",
                             (un, fn, role, bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()))
-        user = one(cur, "SELECT id, username, full_name, role, token_version FROM app_user WHERE id=%s", uid)
-    token = issue_token(user); user.pop('token_version')
-    return {**made, 'token': token, 'user': user, 'staff': _handout(staff)}     # the only time these passwords are shown
+        user = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s", uid)
+        start_session(cur, request, response, uid, 'admin')
+    return {**made, 'user': user, 'staff': _handout(staff)}     # the only time these passwords are shown
 
 
 @app.get('/api/company/profile')
@@ -1580,8 +1642,8 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
                 one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active AND id<>%s", uid)['n'] == 0:
             raise Rule('There must always be at least one active owner login.')
         cur.execute("UPDATE app_user SET full_name=%s, role=%s, active=%s WHERE id=%s", (b.full_name.strip(), b.role, b.active, uid))
-        if b.password or b.role != u['role']:      # new password or new role: their open sessions end (they sign in again)
-            cur.execute("UPDATE app_user SET token_version=token_version+1 WHERE id=%s", (uid,))
+        if b.password or b.role != u['role'] or not b.active:      # new password, new role or switched off: their open sessions end
+            end_sessions(cur, uid)
         if b.password:
             cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.password.encode(), bcrypt.gensalt()).decode(), uid))
         engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'edit', {'role': b.role, 'active': b.active, 'password_reset': bool(b.password)})
@@ -1594,7 +1656,7 @@ class MyPassword(BaseModel):
 
 
 @app.put('/api/me/password')
-def change_my_password(b: MyPassword, request: Request, c: Ctx = Depends(ctx)):
+def change_my_password(b: MyPassword, request: Request, response: Response, c: Ctx = Depends(ctx)):
     _check_login(c.user['username'], b.new)
     try:
         verify_password(c.user['username'], b.current, client_ip(request))
@@ -1602,9 +1664,10 @@ def change_my_password(b: MyPassword, request: Request, c: Ctx = Depends(ctx)):
         if e.status_code == 401: raise Rule('Your current password is wrong.')
         raise
     with tx() as cur:
-        u = one(cur, """UPDATE app_user SET password_hash=%s, token_version=token_version+1 WHERE id=%s
-                         RETURNING id, token_version""", bcrypt.hashpw(b.new.encode(), bcrypt.gensalt()).decode(), c.user['id'])
-    return {'ok': True, 'token': issue_token(u)}     # this session carries on; every other session of this login ends
+        cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(b.new.encode(), bcrypt.gensalt()).decode(), c.user['id']))
+        end_sessions(cur, c.user['id'])
+        start_session(cur, request, response, c.user['id'])     # this browser carries on; every other session of this login has ended
+    return {'ok': True}
 
 
 # ---------------- backup, restore, reset (owner) ----------------
@@ -1621,7 +1684,7 @@ def download_backup(c: Ctx = Depends(ctx)):
 
 
 @app.post('/api/admin/restore')
-async def restore_backup(request: Request, c: Ctx = Depends(ctx)):
+async def restore_backup(request: Request, response: Response, c: Ctx = Depends(ctx)):
     import backup
     _owner(c)
     try:
@@ -1634,6 +1697,7 @@ async def restore_backup(request: Request, c: Ctx = Depends(ctx)):
             counts = backup.load(cur, data)
     except ValueError as e:
         raise Rule(str(e))
+    clear_cookie(request, response)          # restoring ends every session, this one too
     return {'ok': True, 'restored': counts, 'summary': data.get('summary'), 'created_at': data.get('created_at')}
 
 
@@ -2011,14 +2075,15 @@ class ResetIn(BaseModel):
 
 
 @app.post('/api/admin/reset')
-def reset_system(b: ResetIn, c: Ctx = Depends(ctx)):
+def reset_system(b: ResetIn, request: Request, response: Response, c: Ctx = Depends(ctx)):
     """Deletes everything (companies, documents, logins). The next visit runs the first-time setup again."""
     import backup
     _owner(c)
     if b.confirm.strip() != 'RESET': raise Rule('Type RESET in capitals to confirm.')
     with tx() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(724003)")
-        backup.wipe(cur)
+        backup.wipe(cur)                     # sessions included: nobody stays signed in
+    clear_cookie(request, response)
     return {'ok': True}
 
 

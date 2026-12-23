@@ -21,4 +21,5 @@ if __name__ == '__main__':
         if len(pw) < 8 or pw != getpass.getpass('Again: '):
             sys.exit('Passwords must match and be at least 8 characters.')
         cur.execute("UPDATE app_user SET password_hash=%s WHERE id=%s", (bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode(), u['id']))
-        print(f"Password changed for {sys.argv[1]}.")
+        cur.execute("DELETE FROM user_session WHERE user_id=%s", (u['id'],))
+        print(f"Password changed for {sys.argv[1]}. Anywhere they were signed in has been signed out.")

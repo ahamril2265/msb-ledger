@@ -5,7 +5,7 @@ import {
 } from '@mantine/core'
 import { DateInput } from '@mantine/dates'
 import { IconCopy, IconEye, IconEyeOff, IconFileSpreadsheet, IconFileTypePdf, IconLock, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react'
-import { api, ok, session } from '../api'
+import { api, ok, download as saveFile } from '../api'
 import { useApp, fmtDate } from '../app-context'
 
 const iso = (d: Date | null) => d ? new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : ''
@@ -23,10 +23,7 @@ const fmt = (c: Col, v: any) => {
 }
 
 async function download(id: number, kind: 'pdf' | 'xlsx') {
-  const r = await fetch(`/api/audit-packs/${id}/file/${kind}`, { headers: { Authorization: 'Bearer ' + session.token(), 'X-Company': session.company(), 'X-Client': 'msb-2' } })
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || 'Could not create the file.')
-  const name = /filename="([^"]+)"/.exec(r.headers.get('Content-Disposition') || '')?.[1] || `audit-pack.${kind}`
-  const url = URL.createObjectURL(await r.blob()); const a = document.createElement('a'); a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url)
+  await saveFile(`/audit-packs/${id}/file/${kind}`, `audit-pack.${kind}`)
 }
 
 /** List of audit packs + new pack (owner). */

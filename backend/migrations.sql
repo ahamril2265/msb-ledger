@@ -65,7 +65,14 @@ CREATE TABLE IF NOT EXISTS login_attempt (
 );
 CREATE INDEX IF NOT EXISTS login_attempt_user_at ON login_attempt (username, at);
 CREATE INDEX IF NOT EXISTS login_attempt_ip_at ON login_attempt (ip, at);
-ALTER TABLE app_user ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0;
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS token_version int NOT NULL DEFAULT 0;      -- no longer used (see user_session)
+
+-- Sign-ins: one row per open session, holding only a keyed hash of the cookie. Deleting the row ends the session.
+CREATE TABLE IF NOT EXISTS user_session (
+  id text PRIMARY KEY, user_id int NOT NULL REFERENCES app_user ON DELETE CASCADE,
+  created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL
+);
+CREATE INDEX IF NOT EXISTS user_session_user ON user_session (user_id);
 
 -- Audit packs: period reports the owner can annotate and adjust before issuing them (every figure edit is kept with its reason)
 CREATE TABLE IF NOT EXISTS audit_pack (

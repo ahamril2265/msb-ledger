@@ -15,7 +15,28 @@ def hash_of(pw):
 
 def client(app):
     from fastapi.testclient import TestClient
-    return TestClient(app, headers={'X-Setup-Code': SETUP_CODE})
+
+    class Client(TestClient):
+        """Keeps no cookies of its own: each request is exactly who its headers say, so many people can be signed in at once."""
+        def request(self, *a, **k):
+            self.cookies.clear()
+            return super().request(*a, **k)
+    return Client(app, headers={'X-Setup-Code': SETUP_CODE, 'X-Client': 'test'})
+
+
+def token(r):
+    """The session cookie a response set, as 'name=value' (None if it set none)."""
+    c = r.headers.get('set-cookie', '')
+    return c.split(';')[0] if c.startswith(('msb_', '__Host-msb_')) and not c.split(';')[0].endswith(('=', '=""')) else None
+
+
+def bearer(t):
+    """Headers that act as that session."""
+    return {'Cookie': t or 'none=1', 'X-Portal': (t or 'msb_admin=').split('=')[0].split('msb_')[1]}
+
+
+def sign_in(c, username, password=PW, portal=None):
+    return bearer(token(c.post('/api/login', json={'username': username, 'password': password, 'portal': portal})))
 
 
 def set_passwords(*usernames):

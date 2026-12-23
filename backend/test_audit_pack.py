@@ -14,10 +14,10 @@ try:
     with tx() as cur: cur.execute(open(os.path.join(os.path.dirname(__file__), 'schema.sql')).read())
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
-    tok = lambda u: c.post('/api/login', json={'username': u, 'password': kit.PW}).json()['token']
-    me = c.get('/api/me', headers={'Authorization': 'Bearer ' + tok('owner')}).json()
+    tok = lambda u: kit.token(c.post('/api/login', json={'username': u, 'password': kit.PW}))
+    me = c.get('/api/me', headers=kit.bearer(tok('owner'))).json()
     cid = {x['code']: str(x['id']) for x in me['companies']}
-    H = {u: {'Authorization': 'Bearer ' + tok(u), 'X-Company': cid['ROCKWIN']} for u in ('owner', 'books', 'counter', 'store', 'till1', 'ali')}
+    H = {u: {**kit.bearer(tok(u)), 'X-Company': cid['ROCKWIN']} for u in ('owner', 'books', 'counter', 'store', 'till1', 'ali')}
     t = datetime.date.today(); f = t.replace(day=1) - datetime.timedelta(days=95)
     # ---- who may do what
     for u in ('counter', 'store', 'ali', 'till1'):

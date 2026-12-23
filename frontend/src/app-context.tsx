@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useState, useCallback, type ReactNode } from 'react'
-import { api, session, PORTAL, type Me, type Company } from './api'
+import { api, ApiError, session, PORTAL, type Me, type Company } from './api'
 
 interface Ctx {
-  me: Me | null
+  me: Me | null | undefined        // undefined = still asking the server, null = nobody is signed in
   company: Company | null          // null = combined view
   companyId: string                // '' | id | 'ALL'
   setCompanyId: (id: string) => void
@@ -17,11 +17,16 @@ const AppCtx = createContext<Ctx>(null as any)
 export const useApp = () => useContext(AppCtx)
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [me, setMe] = useState<Me | null>(null)
+  const [me, setMe] = useState<Me | null | undefined>(undefined)
   const [companyId, setCid] = useState(session.company())
   const reload = useCallback(async () => {
-    if (!session.token()) return setMe(null)
-    const m = await api<Me>('/me', { quiet: true }).catch(() => null)
+    let m: Me | null
+    try { m = await api<Me>('/me', { quiet: true }) }
+    catch (e) {
+      if (e instanceof ApiError && e.status === 401) setMe(null)
+      else setMe(x => x === undefined ? null : x)          // a network hiccup must not throw away what someone is typing
+      return
+    }
     setMe(m)
     if (m && m.companies.length && (!companyId || (companyId !== 'ALL' && !m.companies.find(c => String(c.id) === companyId)))) {
       setCompanyId(String(m.companies[0].id))
@@ -36,7 +41,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     window.addEventListener('focus', bump); document.addEventListener('visibilitychange', bump)
     return () => { clearInterval(timer); window.removeEventListener('focus', bump); document.removeEventListener('visibilitychange', bump) }
   }, [])
-  useEffect(() => { if (tick) reload() }, [tick])     // permissions, companies, a switched-off login
+  useEffect(() => { if (tick && me) reload() }, [tick])     // permissions, companies, a switched-off login
   const setCompanyId = (id: string) => { session.setCompany(id); setCid(id) }
   const company = me?.companies.find(c => String(c.id) === companyId) || null
   const can = (perm: string) => !!me && (me.permissions.includes('*') || me.permissions.includes(perm))
@@ -46,7 +51,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const s = Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
     return `${n < 0 ? '−' : o.sign && n > 0 ? '+' : ''}${o.symbol === false ? '' : symbol + ' '}${s}`
   }
-  const logout = () => { session.setToken(null); setMe(null); window.location.href = `/${PORTAL ?? 'admin'}/login` }
+  const logout = async () => { await api('/logout', { method: 'POST' }); window.location.href = `/${PORTAL ?? 'admin'}/login` }
   return <AppCtx.Provider value={{ me, company, companyId, setCompanyId, can, reload, logout, money, tick }}>{children}</AppCtx.Provider>
 }
 

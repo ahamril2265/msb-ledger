@@ -34,7 +34,7 @@ def area(name):
 
 def login(u, pw=kit.PW):
     r = c.post('/api/login', json={'username': u, 'password': pw})
-    return {'Authorization': 'Bearer ' + r.json()['token']} if r.status_code == 200 else None
+    return kit.bearer(kit.token(r)) if r.status_code == 200 else None
 
 
 H = {}            # role -> headers (Rockwin)
@@ -120,7 +120,7 @@ def t_auth():
     check('unknown user is refused (401)', c.post('/api/login', json={'username': 'ghost', 'password': kit.PW}).status_code == 401)
     check('username is case-insensitive', login('OWNER') is not None)
     check('no token -> 401', c.get('/api/me').status_code == 401)
-    check('forged token -> 401', c.get('/api/me', headers={'Authorization': 'Bearer abc.def.ghi'}).status_code == 401)
+    check('forged token -> 401', c.get('/api/me', headers=kit.bearer('msb_admin=abcdefghi')).status_code == 401)
     check('company required for company data', c.get('/api/customers', headers=H['owner']).status_code == 400)
     me = c.get('/api/me', headers=H['ali']).json()
     check('field sales sees no cost flag', me['sees_cost'] is False)
@@ -692,7 +692,7 @@ def t_pos():
     for page in ('/', '/admin', '/admin/docs/IV', '/sales', '/sales/order', '/pos', '/pos/'):
         r = c.get(page)
         check(f'page {page} is served', r.status_code == 200 and '<div id="root">' in r.text)
-    T = {'Authorization': 'Bearer ' + L('till1', 'pos').json()['token'], 'X-Company': str(CID['MUSTAWA'])}
+    T = {**kit.bearer(kit.token(L('till1', 'pos'))), 'X-Company': str(CID['MUSTAWA'])}
     TR = dict(T); TR['X-Company'] = str(CID['ROCKWIN'])
     me = c.get('/api/me', headers=T).json()
     check('till is set to Mustawa', me['pos_company_id'] == CID['MUSTAWA'])
@@ -736,7 +736,7 @@ def t_pos():
     check('cashier cannot give discounts', sale(T, [{'item_id': it['id'], 'qty': 2, 'discount': 0.1}], [{'paytype_id': pt['CARD'], 'amount': 0.7}]).status_code == 400)
     check('cashier cannot change price', sale(T, [{'item_id': it['id'], 'qty': 1, 'unit_price': 0.1}], [{'paytype_id': pt['CARD'], 'amount': 0.1}]).status_code == 400)
     check("Rockwin's own item refused at the Mustawa till", sale(T, [{'item_id': F['item']['id'], 'qty': 1}], [{'paytype_id': pt['CARD'], 'amount': 0.4}]).status_code == 400)
-    S = {'Authorization': 'Bearer ' + L('counter', 'pos').json()['token'], 'X-Company': str(CID['MUSTAWA'])}
+    S = {**kit.bearer(kit.token(L('counter', 'pos'))), 'X-Company': str(CID['MUSTAWA'])}
     c.post('/api/pos/shift/open', headers=S, json={'opening_float': 0})
     r = sale(S, [{'item_id': it['id'], 'qty': 10, 'discount': 0.5}, {'item_id': it['id'], 'qty': 1, 'unit_price': 0.3}], [{'paytype_id': pt['DUITNOW'], 'amount': 3.80}])
     check('supervisor: discount 0.50 + price change to 0.30 (4.00 - 0.50 + 0.30 = 3.80)', r.status_code == 200 and D(r.json()['total']) == Dec('3.80') and D(r.json()['discount']) == Dec('0.50'), r.text)
