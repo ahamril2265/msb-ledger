@@ -230,6 +230,69 @@ def trail_and_limits():
     check('an upload that is too big is dropped while it arrives', e == 413)
 
 
+def odd_input_and_settings():
+    """L3 to L6 and L8."""
+    import json, re, threading
+    from concurrent.futures import ThreadPoolExecutor
+    me = c.get('/api/me', headers=O).json(); co = str(me['companies'][0]['id']); P = {**O, 'X-Company': co}
+    rs = {v: c.get('/api/customers', headers={**O, 'X-Company': v}).status_code for v in ('abc', '1.5', '-1', '9' * 30, "1' OR 1=1", '\u0663'.encode())}
+    check('a nonsense company is refused, not a crash', set(rs.values()) == {400}, rs)
+    with tx() as cur:
+        cu = one(cur, "SELECT id FROM customer WHERE company_id=%s LIMIT 1", int(co))['id']; it = one(cur, "SELECT id FROM item WHERE company_id=%s LIMIT 1", int(co))['id']
+        before = one(cur, "SELECT count(*) n FROM document")['n']
+    raw = lambda path, body, m='post': c.request(m, path, headers={**P, 'Content-Type': 'application/json'}, content=body).status_code
+    inv = lambda q, p='5': '{"doc_type":"IV","doc_date":"2026-12-20","customer_id":%d,"post":true,"lines":[{"item_id":%d,"qty":%s,"unit_price":%s}]}' % (cu, it, q, p)
+    rs = {f'{q}, {p}': raw('/api/documents', inv(q, p)) for q, p in (('NaN', '5'), ('"NaN"', '5'), ('Infinity', '5'), ('-Infinity', '5'), ('1', 'NaN'), ('1e400', '5'))}
+    rs['order'] = c.post('/api/requests', headers={**kit.sign_in(c, 'ali', portal='sales'), 'X-Company': co, 'Content-Type': 'application/json'},
+                         content='{"customer_id":%d,"lines":[{"item_id":%d,"qty":NaN,"unit_price":1}]}' % (cu, it)).status_code
+    rs['match'] = raw('/api/documents', '{"doc_type":"OR","doc_date":"2026-12-20","customer_id":%d,"total":5,"allocations":[{"to_doc_id":1,"amount":NaN}]}' % cu)
+    rs['pack size'] = raw('/api/items', '{"code":"ZZ1","description":"Z","uoms":[{"uom":"BOX","rate":12,"price":"NaN"}]}')
+    rs['float'] = raw('/api/pos/shift/open', '{"opening_float":NaN}'); rs['limit'] = raw('/api/customers', '{"name":"Z","credit_limit":Infinity}')
+    with tx() as cur: after = one(cur, "SELECT count(*) n FROM document")['n']
+    r = c.post('/api/login', json={'username': ['x'], 'password': {'typed': 'Secret-Value-1'}})
+    check('a refused request never repeats what was typed', r.status_code == 422 and 'Secret-Value-1' not in r.text, r.text)
+    check('NaN and Infinity are refused in every amount and quantity', set(rs.values()) <= {400, 422} and before == after, rs)
+    rs = {p: c.get(p, headers=P).status_code for p in (f'/api/customers/{10**20}', f'/api/documents/{10**20}', '/api/customers?q=%00', f'/api/requests/{10**20}')}
+    check('numbers too big for the database are refused, not a crash', set(rs.values()) <= {400, 404, 422}, rs)
+    # L5
+    rs = {q: c.get('/api/reports/' + q, headers=P).status_code for q in ('profit-loss?date_from=yesterday', 'trial-balance?as_at=2026-02-31', 'ageing?party=x', 'customer-statement?party_id=x')}
+    check('bad report choices are refused, not a crash', set(rs.values()) == {400}, rs)
+    rs = {n: c.get('/api/reports/' + n, headers=P).status_code for n in ('one', 'all-', 'D', '-d', '--class--', 'open-items', '-statement', 'datetime')}
+    check('only real reports can be asked for by name', set(rs.values()) == {404}, rs)
+    rs = {n: c.get(f'/api/reports/{n}?cur=x&scope=1&party_id={cu}', headers=P).status_code for n in main.REPORTS}
+    check('...every real one still works, and stray choices are ignored', len(rs) == 11 and set(rs.values()) == {200}, rs)
+    # L4: two owners remove each other at the same moment
+    kit.add_login(c, O, 'owner2', 'admin'); kit.enrol('owner2'); bad = []
+    for i in range(6):
+        with tx() as cur: cur.execute("UPDATE app_user SET role='admin', active=true WHERE username IN ('owner','owner2')"); cur.execute("DELETE FROM login_attempt")
+        h = {u: kit.sign_in(c, u) for u in ('owner', 'owner2')}; ids = {u: c.get('/api/me', headers=h[u]).json()['user']['id'] for u in h}
+        gate = threading.Barrier(2)
+        def drop(a, b): gate.wait(); return c.__class__(main.app, headers=dict(c.headers)).put(f'/api/users/{ids[b]}', headers=h[a], json={'full_name': b, 'role': 'sales' if i % 2 else 'admin', 'active': bool(i % 2)}).status_code
+        with ThreadPoolExecutor(2) as ex: s = sorted(ex.map(drop, ('owner', 'owner2'), ('owner2', 'owner')))
+        with tx() as cur: n = one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active")['n']
+        if n != 1 or s[0] != 200 or s[1] not in (400, 401, 403): bad.append((n, s))
+    check('two owners removing each other at once: one wins, one owner is left', not bad, bad)
+    with tx() as cur:
+        cur.execute("UPDATE app_user SET role='admin', active=true, full_name='Business Owner' WHERE username='owner'"); cur.execute("DELETE FROM login_attempt")
+        cur.execute("UPDATE app_user SET role='store', active=false WHERE username='owner2'")
+    O.update(kit.sign_in(c, 'owner'))
+    # L6
+    ok = 'k3Jd8Qm2Zx7Pf5Rt9Wb4Vn6Hc1Lg0Sy_'
+    f = lambda s, v=True, d='x': len(main.settings_problems(s, v, d))
+    check('the site refuses to start with a missing, short, repeated or published secret', [f(''), f(ok[:31]), f('ab' * 30), f('msb-ledger-local-development-signing-key-change-me'), f(ok)] == [1, 1, 1, 1, 0])
+    check('...or without a database', f(ok, d=None) == 1 and f(ok, False, None) == 0)
+    check('...and never shows the value', 'ab' * 30 not in str(main.settings_problems('ab' * 30, True, None)))
+    path = os.path.join(os.path.dirname(os.path.abspath(main.__file__)), '..', 'data', 'local_secret.key')
+    a, b = main._pc_secret(), main._pc_secret()
+    check('a PC without the setting gets its own random secret, and keeps it', a == b and f(a) == 0 and os.path.isfile(path))
+    # L8
+    root = os.path.join(os.path.dirname(os.path.abspath(main.__file__)), '..')
+    lines = [l.strip() for l in open(os.path.join(root, 'requirements.txt')) if l.strip() and not l.startswith('#')]
+    import tomllib
+    listed = tomllib.load(open(os.path.join(root, 'pyproject.toml'), 'rb'))['project']['dependencies']
+    check('every package is pinned to one version, the same in both files', lines == listed and all(re.match(r'[\w-]+==[\d.]', l) for l in lines), set(lines) ^ set(listed))
+
+
 def two_step():
     """H5: codes from an authenticator app, recovery codes, and asking again before whole-system actions."""
     import mfa, time
@@ -358,7 +421,7 @@ try:
     import testkit as kit, main
     c = kit.client(main.app); kit.load_sample(c)
     O = kit.sign_in(c, 'owner')
-    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, passwords_and_guessing, trail_and_limits, two_step, old_sessions): t()
+    for t in (sessions, other_sites, everything_needs_a_sign_in, company_money, each_role_sees_its_own, passwords_and_guessing, trail_and_limits, odd_input_and_settings, two_step, old_sessions): t()
 finally:
     for n, ok, d in R: print(('  ok   ' if ok else '  FAIL ') + n + (f'\n         -> {d}' if d else ''))
     print(f'{sum(o for _, o, _ in R)}/{len(R)} passed, {sum(not o for _, o, _ in R)} failed')

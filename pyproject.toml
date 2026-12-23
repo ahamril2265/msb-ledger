@@ -3,17 +3,32 @@ name = "msb-ledger"
 version = "1.0.0"
 description = "Sales, inventory, accounting and POS for Rockwin and Mustawa"
 requires-python = ">=3.11"
+# exact versions, the same list as requirements.txt
 dependencies = [
-    "fastapi>=0.110",
-    "pydantic>=2",
-    "psycopg[binary]>=3.1",
-    "bcrypt>=4",
-    "zxcvbn>=4.4",
-    "certifi",
-    "reportlab>=4",
-    "openpyxl>=3.1",
+    "annotated-doc==0.0.7",
+    "annotated-types==0.8.0",
+    "anyio==4.16.0",
+    "bcrypt==5.1.0",
+    "certifi==2026.11.20",
+    "charset-normalizer==3.5.3",
+    "et-xmlfile==2.0.0",
+    "fastapi==0.168.4",
+    "idna==3.22",
+    "openpyxl==3.1.5",
+    "opentelemetry-api==1.46.2",
+    "pillow==13.0.0",
+    "psycopg==3.3.11",
+    "psycopg-binary==3.3.11 ; implementation_name != 'pypy'",
+    "pydantic==2.14.4",
+    "pydantic-core==2.50.5",
+    "reportlab==5.2.0",
+    "starlette==1.11.2",
+    "typing-extensions==4.16.0",
+    "typing-inspection==0.4.5",
+    "tzdata==2026.6 ; sys_platform == 'win32'",
+    "zxcvbn==4.5.0",
 ]
-# The SQL Account importer also needs `firebird-driver`; it only runs on the office PC (see DEPLOY.md).
+# The SQL Account importer also needs `firebird-driver` (requirements-pc.txt); it only runs on the office PC.
 
 [tool.vercel]
 # Vercel deploys this FastAPI app as one function that answers every path (API and web screens).

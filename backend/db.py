@@ -1,7 +1,7 @@
 import os, time
 import envfile  # noqa: F401  (reads ../.env before any setting below is used)
 from contextlib import contextmanager
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import certifi, psycopg
 from psycopg.conninfo import conninfo_to_dict
 from psycopg.rows import dict_row
@@ -47,7 +47,10 @@ def all_(cur, sql, *args):
 
 
 def D(v) -> Decimal:
-    return Decimal(str(v or 0))
+    try: n = Decimal(str(v or 0))
+    except InvalidOperation: raise Rule('One of the amounts is not a number.')
+    if not n.is_finite(): raise Rule('One of the amounts is not a number.')       # NaN and Infinity would slip past every "more than" check
+    return n
 
 
 def r2(v) -> Decimal:

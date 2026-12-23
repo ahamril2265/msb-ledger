@@ -32,14 +32,13 @@ Run it again any time to reset to an empty system. Once set up, the owner can al
 
 **A. Copy everything from this PC** (real data: not for the demo) (the imported data plus everything entered so far):
 ```powershell
-$env:NEON_URL = "<direct connection string>"
 powershell -ExecutionPolicy Bypass -File E:\MSB\msb-ledger\scripts\push_to_neon.ps1
 ```
-This replaces the MSB Ledger tables in Neon with the local copy.
+It asks for Neon's direct connection string without showing it, then replaces the MSB Ledger tables in Neon with the local copy. The temporary copy on this PC is deleted at the end, also if something goes wrong.
 
 **B. Import the real books fresh** (not for the demo):
 ```powershell
-$env:DATABASE_URL = "<direct connection string>"
+$env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python setup_db.py --reset; python copy_company.py ROCKWIN MUSTAWA
 ```
 (Add `python seed_demo.py` if you want the demo activity.)
@@ -59,7 +58,7 @@ The new connection string goes to your clipboard and isn't shown. Paste it into 
 ## 4. Passwords and lost phones (on the PC, against Neon)
 Generated logins get temporary passwords, shown once; they work for 24 hours and only to choose a new one. If the owner's ran out, set a new one here (12 characters or more). To set a new one, or to turn off two-step sign-in for an owner who lost both phone and recovery codes:
 ```powershell
-$env:DATABASE_URL = "<direct connection string>"
+$env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password.py owner
 python set_password.py --reset-mfa owner
 ```
@@ -78,12 +77,23 @@ python set_password.py --reset-mfa owner
    Or use Vercel's Neon integration, which adds `DATABASE_URL` for you.
 3. Deploy. If a setting is missing, every page says which one. Then open `https://<your-app>.vercel.app/` and check `/admin`, `/sales` and `/pos`.
 
+## Updating packages
+Every package is pinned to one exact version, so each deployment installs the same thing. Look for security updates now and then:
+```powershell
+cd E:\MSB\msb-ledger; uvx pip-audit -r requirements.txt --no-deps --disable-pip
+```
+```powershell
+cd E:\MSB\msb-ledger\frontend; npm audit
+```
+To update a Python package, change its version in **both** `requirements.txt` and `pyproject.toml` (a test checks that they match), run `pip install -r requirements-pc.txt`, run the tests, then push.
+
 ## What's in the repository
 | File | Purpose |
 |---|---|
 | `pyproject.toml` | Python packages, and `[tool.vercel] entrypoint = "backend.main:app"` |
 | `vercel.json` | Builds the web screens, and keeps bulky files (node_modules, sources, tests) out of the function |
-| `requirements.txt` | Same Python packages, for installing on a PC |
+| `requirements.txt` | The same Python packages and versions |
+| `requirements-pc.txt` | Those plus what only a PC needs: the local server, the tests, the SQL Account importer |
 | `.vercelignore` | Keeps the local database, `.env` and build output out of uploads |
 | `.env.example` | Every setting with its default; copy to `.env` locally |
 | `scripts/push_to_neon.ps1` | Copies the local database into Neon |

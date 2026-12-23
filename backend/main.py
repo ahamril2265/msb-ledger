@@ -1,34 +1,71 @@
 """MSB Ledger API.  Run:  uvicorn main:app --port 8040"""
-import datetime, hashlib, hmac, os, re, secrets, sys
+import datetime, hashlib, hmac, os, re, secrets, sys, time
 # make the sibling modules (db, engine, ...) importable however the app is loaded: `uvicorn main:app` from backend/,
 # or `backend.main:app` from the project root as Vercel does
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from decimal import Decimal
-from typing import Optional
+from typing import Annotated, Optional
 from urllib.parse import urlsplit
 import envfile  # noqa: F401  (reads ../.env first)
 from fastapi import FastAPI, Depends, Header, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+import psycopg, pydantic
+from typing_extensions import TypedDict
 from db import tx, one, all_, D, r2, Rule
 import engine, importer, mfa, reports
 import migrate, passwords
 from passwords import RETIRED, new_password, hash_password
 
-SECRET = os.environ.get('MSB_SECRET', 'msb-ledger-local-development-signing-key-change-me')
-# On Vercel, refuse to serve anything until the required settings exist (never run a public deployment with
-# the development signing key, or point it at a database on localhost). The page names what's missing, never values.
-MISSING = [k for k in ('MSB_SECRET', 'DATABASE_URL') if os.environ.get('VERCEL') and not os.environ.get(k)]
+
+def _pc_secret():
+    """On a PC without MSB_SECRET: a random one of its own, made at the first start and kept in data/ (never in git or on Vercel)."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'data', 'local_secret.key')
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'x') as f: f.write(secrets.token_urlsafe(48))
+    except FileExistsError: pass
+    except OSError: return ''
+    for _ in range(20):                      # another process may be writing it this very moment
+        with open(path) as f: s = f.read().strip()
+        if s: return s
+        time.sleep(0.05)
+    return ''
+
+
+def settings_problems(secret, vercel, database_url):
+    """What must be fixed before the app may serve anything (shown on every page; names only, never values)."""
+    out = []
+    if not secret: out.append('MSB_SECRET is missing. Set it to a long random string.')
+    elif len(secret) < 32 or len(set(secret)) < 10 or 'change-me' in secret:
+        out.append('MSB_SECRET is too easy to guess. Use at least 32 random characters. Changing it signs everyone out, and two-step sign-in has to be '
+                   'set up again: on the office PC run "python set_password.py --reset-mfa <username>" for each owner.')
+    if vercel and not database_url: out.append('DATABASE_URL is missing.')         # never a database on localhost there
+    return out
+
+
+_VERCEL = bool(os.environ.get('VERCEL'))
+SECRET = os.environ.get('MSB_SECRET') or ('' if _VERCEL else _pc_secret())
+PROBLEMS = settings_problems(SECRET, _VERCEL, os.environ.get('DATABASE_URL'))
 app = FastAPI(title='MSB Ledger', docs_url=None, redoc_url=None, openapi_url=None)      # no public list of every endpoint and field
 
-if MISSING:
+if PROBLEMS:
     from fastapi.responses import PlainTextResponse
 
     @app.middleware('http')
     async def missing_settings(request, call_next):
-        return PlainTextResponse('MSB Ledger is not configured yet.\n\nMissing environment variable(s): ' + ', '.join(MISSING) +
-                                 '\n\nAdd them in Vercel under Settings > Environment Variables (tick Production), then redeploy.\n', status_code=500)
+        return PlainTextResponse('MSB Ledger is not configured yet.\n\n- ' + '\n- '.join(PROBLEMS) + '\n\nOn Vercel: Settings > Environment Variables (tick Production), then redeploy. '
+                                 'On a PC: the .env file.\n', status_code=500)
+
+
+class BaseModel(pydantic.BaseModel):
+    """What a request may contain. Numbers must be real numbers: NaN and Infinity are refused everywhere."""
+    model_config = pydantic.ConfigDict(allow_inf_nan=False)
+
+
+Number = Annotated[float, pydantic.AllowInfNan(False)]
+
 
 ROLES = {
     'admin': {'*'},
@@ -49,6 +86,18 @@ CONVERT = {'QT': ['SO', 'IV'], 'SO': ['DO', 'IV'], 'DO': ['IV'], 'PO': ['GR', 'P
 @app.exception_handler(Rule)
 async def rule_error(_, e: Rule):
     return JSONResponse({'detail': str(e)}, status_code=400)
+
+
+@app.exception_handler(RequestValidationError)
+async def input_error(_, e):
+    """What was wrong and where, but never the value itself: it may be a password, and NaN can't be sent back."""
+    return JSONResponse({'detail': [{k: x[k] for k in ('type', 'loc', 'msg')} for x in e.errors()]}, status_code=422)
+
+
+@app.exception_handler(psycopg.DataError)
+async def value_error(_, e):
+    """A value the database can't hold, for example a number with thirty digits."""
+    return JSONResponse({'detail': 'One of the values is not valid.'}, status_code=400)
 
 
 # ---------------- browser protection headers ----------------
@@ -334,6 +383,7 @@ def signed_in(request: Request, x_company: Optional[str] = Header(None)) -> Ctx:
         sid, mfa_on, confirmed, must_change = u.pop('sid'), u.pop('mfa_on'), u.pop('confirmed'), u.pop('must_change')
         cid = None
         if x_company and x_company != 'ALL':
+            if not re.fullmatch('[0-9]{1,9}', x_company): raise HTTPException(400, 'Unknown company.')
             c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
             cid = c and c['id']
     return Ctx(u, cid, sid, mfa_on, confirmed, must_change)
@@ -631,6 +681,13 @@ def item(item_id: int, c: Ctx = Depends(company)):
     return _item_out(c, i)
 
 
+class ItemUnit(TypedDict, total=False):
+    uom: Optional[str]
+    rate: Optional[Number]
+    price: Optional[Number]
+    barcode: Optional[str]
+
+
 class ItemIn(BaseModel):
     code: str
     description: str
@@ -639,7 +696,7 @@ class ItemIn(BaseModel):
     sell_price: float = 0
     barcode: Optional[str] = None
     reorder_level: float = 0
-    uoms: list[dict] = []
+    uoms: list[ItemUnit] = []
 
 
 @app.post('/api/items')
@@ -875,6 +932,11 @@ class Line(BaseModel):
     credit: float = 0
 
 
+class Match(TypedDict):
+    to_doc_id: int
+    amount: Number
+
+
 class DocIn(BaseModel):
     doc_type: str
     doc_date: datetime.date
@@ -888,7 +950,7 @@ class DocIn(BaseModel):
     source_doc_id: Optional[int] = None
     lines: list[Line] = []
     post: bool = False
-    allocations: list[dict] = []   # [{to_doc_id, amount}] for OR/PV/CN
+    allocations: list[Match] = []   # for OR/PV/CN
     auto_match: bool = False
 
 
@@ -1896,6 +1958,9 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
     if b.role not in ROLE_NAMES: raise Rule('Choose a role.')
     if not b.full_name.strip(): raise Rule("Enter the person's name.")
     with tx() as cur:
+        # one change at a time, and only by someone who is still an owner: two owners removing each other must not leave none
+        cur.execute("SELECT pg_advisory_xact_lock(724012)")
+        if not one(cur, "SELECT 1 FROM app_user WHERE id=%s AND role='admin' AND active", c.user['id']): raise HTTPException(403, 'Only the owner can do this.')
         u = one(cur, "SELECT * FROM app_user WHERE id=%s", uid)
         if not u: raise HTTPException(404)
         if (b.role == 'admin') != (u['role'] == 'admin') or (u['role'] == 'admin' and uid != c.user['id'] and (b.reset_password or b.active != u['active'])): _confirmed(c)
@@ -2117,6 +2182,7 @@ def save_pack(pid: int, b: PackEdit, c: Ctx = Depends(company)):
             if len(parts) != 3 or parts[0] not in auditpack.EDITABLE: raise Rule('Only figures on the statements can be changed; the ledger listings are evidence.')
             try: val = Decimal(str(v.get('value')).replace(',', ''))
             except Exception: raise Rule(f'"{v.get("value")}" is not a number.')
+            if not val.is_finite(): raise Rule(f'"{v.get("value")}" is not a number.')
             if abs(val) >= Decimal('1e12'): raise Rule('That figure is far too large.')
             reason = (v.get('reason') or '').strip()
             if len(reason) < 3: raise Rule('Give a reason for every changed figure (it is printed in the schedule of edits).')
@@ -2405,20 +2471,43 @@ def _scope(c: Ctx, company_param: Optional[str]):
     return [c.cid]
 
 
+# Every report by name, and who may see it. Anything needing 'accounting' is for the owner and bookkeeper. That includes the
+# dashboard: it shows the bank balance, what customers owe and the profit, for every company.
+REPORTS = {
+    'dashboard': (reports.dashboard, 'accounting'), 'trial-balance': (reports.trial_balance, 'accounting'), 'profit-loss': (reports.profit_loss, 'accounting'),
+    'balance-sheet': (reports.balance_sheet, 'accounting'), 'ageing': (reports.ageing, 'accounting'), 'supplier-statement': (reports.supplier_statement, 'accounting'),
+    'customer-statement': (reports.customer_statement, 'receipts'), 'sales-by-item': (reports.sales_by_item, 'reports_sales'),
+    'sales-by-customer': (reports.sales_by_customer, 'reports_sales'), 'stock-value': (reports.stock_value, 'reports_stock'), 'low-stock': (reports.low_stock, 'stock_view'),
+}
+
+
+def _report_options(q):
+    """The choices a report takes, checked. Anything else in the address is ignored."""
+    out = {}
+    for k in ('as_at', 'date_from', 'date_to'):
+        if q.get(k):
+            try: out[k] = datetime.date.fromisoformat(q[k])
+            except ValueError: raise Rule('That date is not valid.')
+    if q.get('party'):
+        if q['party'] not in ('customer', 'supplier'): raise Rule('Choose customers or suppliers.')
+        out['party'] = q['party']
+    if q.get('party_id'):
+        if not re.fullmatch('[0-9]{1,9}', q['party_id']): raise Rule('Choose a customer or supplier.')
+        out['party_id'] = int(q['party_id'])
+    return out
+
+
 @app.get('/api/reports/{name}')
 def report(name: str, request: Request, c: Ctx = Depends(ctx)):
-    # Anything not listed needs accounting access (owner and bookkeeper). That includes the dashboard: it shows the bank balance,
-    # what customers owe and the profit, for every company.
-    perm = {'sales-by-item': 'reports_sales', 'sales-by-customer': 'reports_sales', 'stock-value': 'reports_stock',
-            'low-stock': 'stock_view', 'customer-statement': 'receipts'}.get(name, 'accounting')
+    fn, perm = REPORTS.get(name, (None, 'accounting'))
     c.need(perm); limit('report', c.user['id'], 120, 1)
-    p = dict(request.query_params)
-    scope = _scope(c, p.pop('company', None))
+    scope = _scope(c, request.query_params.get('company'))
     if name == 'pos-shifts':
         with tx() as cur:
             return [_shift_summary(cur, x) for x in all_(cur, "SELECT * FROM pos_shift WHERE company_id = ANY(%s) ORDER BY id DESC LIMIT 300", scope)]
-    fn = getattr(reports, name.replace('-', '_'), None)
     if not fn: raise HTTPException(404)
+    p = _report_options(request.query_params)
+    if name.endswith('-statement'): p.pop('party', None)
     with tx() as cur:
         out = fn(cur, scope, **p)
     if name == 'sales-by-item' and c.role not in SEES_COST:

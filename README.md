@@ -13,9 +13,9 @@ powershell -ExecutionPolicy Bypass -File E:\MSB\msb-ledger\start.ps1
 
 **First time only** (or to rebuild the data from scratch):
 ```powershell
-pip install fastapi uvicorn "psycopg[binary]" pyjwt bcrypt firebird-driver
+pip install -r E:\MSB\msb-ledger\requirements-pc.txt
 cd E:\MSB\msb-ledger\backend; python setup_db.py --reset; python seed_demo.py; python copy_company.py ROCKWIN MUSTAWA
-cd E:\MSB\msb-ledger\frontend; npm install; npm run build
+cd E:\MSB\msb-ledger\frontend; npm ci; npm run build
 ```
 After any change to the web screens, run `npm run build` in `frontend` again.
 
@@ -44,7 +44,7 @@ Open http://localhost:8040 and choose your page. Each page has its own address a
 | `DATABASE_URL` | (not set) | PostgreSQL connection URL, e.g. Neon's. Used instead of `MSB_DSN` when set. Any database not on this PC must prove its identity by certificate |
 | `MSB_DSN` | `host=localhost port=5434 dbname=msbledger user=msb` | The local PostgreSQL database |
 | `MSB_TIMEZONE` | `Asia/Brunei` | Timezone for business dates |
-| `MSB_SECRET` | a development key | Protects sign-ins and two-step codes. **Set your own for any real use, and keep it:** changing it signs everyone out and means two-step sign-in has to be set up again (`set_password.py --reset-mfa`) |
+| `MSB_SECRET` | on a PC: a random one, made at the first start and kept in `data/local_secret.key` | Protects sign-ins and two-step codes. Required on Vercel, 32+ random characters (the app refuses to start with less). **Keep it:** changing it signs everyone out and means two-step sign-in has to be set up again (`set_password.py --reset-mfa`) |
 | `MSB_SETUP_CODE` | (not set) | Asked for on an empty system before anyone can create the owner login or load data. Required on Vercel (16+ characters); not needed on your own PC |
 | `MSB_POS_COMPANY` | `MUSTAWA` | The company the POS till sells for |
 | `ROCKWIN_FDB` | `E:\MSB\_work\sqlacc_rockwin\ROCKWIN.FDB` | SQL Account database to import Rockwin from |

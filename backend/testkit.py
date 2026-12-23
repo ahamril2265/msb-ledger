@@ -3,6 +3,7 @@ import os
 import bcrypt
 
 SETUP_CODE = 'test-setup-code-0123456789'
+os.environ['MSB_SECRET'] = 'only-for-the-test-suites-0123456789-abcdef'
 os.environ['MSB_SETUP_CODE'] = SETUP_CODE             # read by main.py, so import this module first
 
 PW = 'Test-only-pass-7'                               # given to every seeded login inside a scratch database

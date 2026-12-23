@@ -1,0 +1,12 @@
+# For this PC: what the live site runs, plus the local server, the tests and the SQL Account importer.
+-r requirements.txt
+click==8.5.1
+firebird-base==2.1.0
+firebird-driver==2.1.2
+h11==0.16.0
+httpcore==1.0.9
+httpx==0.29.0
+protobuf==7.37.1
+python-dateutil==2.9.0.post0
+six==1.17.0
+uvicorn==0.58.0
