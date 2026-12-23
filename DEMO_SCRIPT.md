@@ -14,9 +14,10 @@ Every figure below was worked out by hand and checked against the system in a fu
    - signed in as owner: *Settings → Backup & reset → Download backup*, then *Reset everything* (type `RESET`); or
    - on the office PC: `python seed_sample.py --empty --yes` with `DATABASE_URL` set to Neon (see DEPLOY.md).
 2. Open https://msb-ledger.vercel.app/admin and check that it shows **Start MSB Ledger**.
-3. Have a second browser window ready (or a phone) for the field-sales page, and a tablet if you have one for the till.
+3. Have the **setup code** at hand (the `MSB_SETUP_CODE` value in Vercel) and a phone with an **authenticator app** (Google Authenticator, Microsoft Authenticator or Authy) for the owner login.
+4. Have a second browser window ready (or a phone) for the field-sales page, and a tablet if you have one for the till.
 
-**Logins.** None exist until setup finishes. At the *Your login* step you create the owner. Leave *Also create sample staff logins* ticked so every page can be tried. Those staff logins use the password `demo123`:
+**Logins.** None exist until setup finishes. At the *Your login* step you create the owner. Tick *Also create a login for each staff role* so every page can be tried. Each gets its own random password, shown **once** when setup finishes: click *Copy all* and keep the list open for the demo.
 
 | Page | Login | Role |
 |---|---|---|
@@ -29,7 +30,7 @@ Every figure below was worked out by hand and checked against the system in a fu
 
 ## 1. Start screen and company setup (3 min)
 
-Open `/admin`. There is no sign-in page yet. Instead a start screen modelled on Peachtree's *Start Peachtree* window offers:
+Open `/admin`. There is no sign-in page yet. Type the setup code (it stops strangers from claiming an empty site), and a start screen modelled on Peachtree's *Start Peachtree* window offers:
 - *Open an existing company* (a backup file)
 - *Create a new company*
 - *Explore a sample company*
@@ -47,9 +48,9 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 | Posting method | Real time | Batch = drafts first, reviewed, then posted |
 | Accounting periods | January year start, first month = this month | Earlier dates are blocked |
 | Defaults | 30 days, B$ 5,000 credit limit | Used automatically for new customers and suppliers |
-| Your login | Owner name, username, password typed twice | Staff logins ticked |
+| Your login | Owner name, username, password typed twice | Tick the staff logins |
 
-**Finish** signs you in as the owner. Click **Open**: an empty dashboard.
+**Finish** signs you in as the owner and shows the staff passwords. Click **Open**: *Protect your owner login* asks you to scan a QR code with the authenticator app and type the 6-digit code. Save the recovery codes, and you're on an empty dashboard.
 
 ## 2. Opening balance and master data (2 min)
 
@@ -143,14 +144,15 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 
 ## 10. Security (1 min, optional)
 
-- **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the chart of accounts or any balances.
-- **Wrong passwords:** after **5** wrong passwords a login is locked for 15 minutes ("Too many wrong passwords…").
+- **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the dashboard, the chart of accounts or any balances.
+- **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago).
+- **Wrong passwords:** after **5** wrong passwords a login is locked for 15 minutes ("Too many wrong passwords or codes…").
 - **Password changes:** changing your password (*menu under your name*) signs out every other session of that login immediately.
 - **Under the hood:**
-  - passwords are bcrypt-hashed and sessions are signed tokens;
+  - passwords are bcrypt-hashed; sessions live in the database behind cookies that scripts can't read;
   - every page has browser protection headers;
   - all database queries are parameterised;
-  - 101 + 423 automated checks run on every change.
+  - over 700 automated checks cover the accounting, the roles and the security.
 
 ## Talking points: the integration
 

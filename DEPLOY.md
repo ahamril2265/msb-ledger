@@ -21,7 +21,7 @@ The commands below use `$env:...` for one-off runs. Putting the same values in `
 ## 2. Load the data into Neon (on the office PC)
 Pick one.
 
-**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` opens the New Company Setup wizard (no sign-in); its last step creates the owner login. Whoever finishes it first becomes the owner, so run the wizard yourself (or let the judges) soon after resetting.
+**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` asks for the setup code (`MSB_SETUP_CODE`, step 4) and then opens the New Company Setup wizard; its last step creates the owner login, and the owner then sets up an authenticator app. Without the code nobody can claim the empty system.
 ```powershell
 $env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes
@@ -44,11 +44,12 @@ cd E:\MSB\msb-ledger\backend; python setup_db.py --reset; python copy_company.py
 ```
 (Add `python seed_demo.py` if you want the demo activity.)
 
-## 3. Set real passwords (on the PC, against Neon)
-Every login starts with the demo password. Change at least the ones you'll use:
+## 3. Passwords and lost phones (on the PC, against Neon)
+Generated logins get random passwords, shown once. To set a new one, or to turn off two-step sign-in for an owner who lost both phone and recovery codes:
 ```powershell
 $env:DATABASE_URL = "<direct connection string>"
 cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password.py owner
+python set_password.py --reset-mfa owner
 ```
 
 ## 4. Deploy to Vercel
@@ -58,7 +59,8 @@ cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password
 | Variable | Value |
 |---|---|
 | `DATABASE_URL` | The Neon **pooled** connection string |
-| `MSB_SECRET` | A long random string; the app refuses to start without it. Make one in PowerShell: `-join ((1..48) | % { [char](Get-Random -Min 33 -Max 127) })` |
+| `MSB_SECRET` | A long random string; the app refuses to start without it. Don't change it later: that signs everyone out and breaks their two-step codes. Make one in PowerShell: `-join ((1..48) | % { [char](Get-Random -Min 33 -Max 127) })` |
+| `MSB_SETUP_CODE` | Another random string, 16+ characters: `[guid]::NewGuid().ToString('N')`. Asked for only while the system is empty; without it an empty site can't be set up |
 | `MSB_POS_COMPANY` | `MUSTAWA` (optional, that's the default) |
 
    Or use Vercel's Neon integration, which adds `DATABASE_URL` for you.
@@ -73,6 +75,6 @@ cd E:\MSB\msb-ledger\backend; python set_password.py --list; python set_password
 | `.vercelignore` | Keeps the local database, `.env` and build output out of uploads |
 | `.env.example` | Every setting with its default; copy to `.env` locally |
 | `scripts/push_to_neon.ps1` | Copies the local database into Neon |
-| `backend/set_password.py` | Sets a login's password |
+| `backend/set_password.py` | Sets a login's password, or resets its two-step sign-in |
 
 The local database (`data/`) and the company files are never committed or uploaded.
