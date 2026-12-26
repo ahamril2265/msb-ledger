@@ -5,7 +5,7 @@ import { api, ok } from '../api'
 import { useApp } from '../app-context'
 import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 
-interface User { id: number; username: string; full_name: string; role: string; active: boolean; mfa_on: boolean }
+interface User { id: number; username: string; full_name: string; role: string; active: boolean; mfa_on: boolean; mfa_waived?: boolean }
 interface Data { users: User[]; roles: Record<string, string>; portals: Record<string, string[]> }
 const PAGE_NAME: Record<string, string> = { admin: 'Office (/admin)', sales: 'Field sales (/sales)', pos: 'POS till (/pos)' }
 const ROLE_ABOUT: Record<string, string> = {
@@ -60,7 +60,7 @@ export default function Users() {
                 <Table.Td>{u.username}</Table.Td>
                 <Table.Td><Badge variant="light" color={roleColor[u.role]} style={{ overflow: "visible" }}>{d.roles[u.role]}</Badge></Table.Td>
                 <Table.Td><Text size="sm">{d.portals[u.role]?.map(p => '/' + p).join(', ')}</Text></Table.Td>
-                <Table.Td>{u.mfa_on ? <Badge color="teal" variant="light">On</Badge> : <Badge color={u.role === 'admin' ? 'orange' : 'gray'} variant="light">{u.role === 'admin' ? 'At next sign-in' : 'Off'}</Badge>}</Table.Td>
+                <Table.Td>{u.mfa_on ? <Badge color="teal" variant="light">On</Badge> : <Badge color={u.role === 'admin' ? 'orange' : 'gray'} variant="light">{u.role === 'admin' && !u.mfa_waived ? 'At next sign-in' : 'Off'}</Badge>}</Table.Td>
                 <Table.Td>{u.active ? <Badge color="teal" variant="light">Active</Badge> : <Badge color="gray" variant="light">Switched off</Badge>}</Table.Td>
               </Table.Tr>))}</Table.Tbody>
           </Table>

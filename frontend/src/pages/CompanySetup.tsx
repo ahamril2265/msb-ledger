@@ -80,7 +80,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
     () => !f.currency_symbol.trim() ? 'Enter a currency symbol, for example B$.' : '',
     ...(firstRun ? [() => !/^[a-z0-9._-]{3,30}$/.test(f.owner_username.trim().toLowerCase()) ? 'Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.'
       : f.owner_password.length < MIN_PASSWORD ? 'Password: at least 12 characters.' : f.owner_password !== f.owner_password2 ? 'The two passwords are different.' : ''] : []),
-    ...(ownerSignIn ? [() => !f.owner_username.trim() || !f.owner_password || !f.owner_code.trim() ? "Enter the owner's username, password and code." : ''] : []),
+    ...(ownerSignIn ? [() => !f.owner_username.trim() || !f.owner_password ? "Enter the owner's username and password." : ''] : []),
   ]
   const next = () => { const e = checks[step]?.() || ''; if (e) return setErr(e); setErr(''); setStep(s => s + 1) }
   const create = async () => {
@@ -254,7 +254,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
           <TextInput label="Owner username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" />
           <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="current-password" />
           <CodeInput value={f.owner_code} onChange={v => set({ owner_code: v })} />
-          <Text size="xs" c="dimmed">The code changes every 30 seconds. If it has changed by the time you click Finish, come back to this step and type the new one.</Text>
+          <Text size="xs" c="dimmed">Leave the code empty if two-step sign-in is turned off for this login. The code changes every 30 seconds. If it has changed by the time you click Finish, come back to this step and type the new one.</Text>
         </Stack>
       </Page>) }] : []),
     { label: 'Finish', page: (

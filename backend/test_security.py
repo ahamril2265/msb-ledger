@@ -374,7 +374,6 @@ def two_step():
     check('staff can turn it on', r.status_code == 200 and c.get('/api/me', headers=b).json()['mfa']['on'])
     check('only the owner can reset it for someone', c.post(f"/api/users/{uid['second']}/mfa-reset", headers=b).status_code == 403)
     check('turning it off needs a code', c.post('/api/me/mfa/disable', headers=b, json=j).status_code == 400)
-    check('the owner cannot turn it off', c.post('/api/me/mfa/disable', headers=O, json={**j, 'code': kit.code('owner')}).status_code == 400)
     r = c.post(f"/api/users/{uid['books']}/mfa-reset", headers=O)
     check('the owner resets it: signed out everywhere, password alone works again', r.status_code == 200 and c.get('/api/me', headers=b).status_code == 401 and kit.token(c.post('/api/login', json={'username': 'books', **j})))
     check('an owner cannot reset their own', c.post(f"/api/users/{uid['owner']}/mfa-reset", headers=O).status_code == 400)
@@ -382,6 +381,31 @@ def two_step():
     b = kit.bearer(kit.token(c.post('/api/me/mfa/enable', headers=b, json={'code': mfa.code_at(key, now())})))
     r = c.post('/api/me/mfa/disable', headers=b, json={**j, 'code': kit.code('books')})
     check('staff can turn it off again with password and code', r.status_code == 200 and kit.token(c.post('/api/login', json={'username': 'books', **j})), r.text)
+    # an owner may turn it off (Settings, Security)
+    s = kit.bearer(kit.token(L(code=kit.code('second')))); off = lambda **k_: c.post('/api/me/mfa/disable', headers=s, json=k_).status_code
+    check('an owner needs both the password and a code to turn it off', [off(password=kit.PW), off(password='nope', code=kit.code('second')), off(password=kit.PW, code=wrong())] == [400] * 3
+          and c.get('/api/me', headers=s).json()['mfa']['on'])
+    good = kit.code('second'); r = off(password=kit.PW, code=good); m = c.get('/api/me', headers=s).json()
+    check('an owner can turn it off, and is not told to set it up again', r == 200 and not m['mfa']['on'] and not m['mfa']['setup_needed'] and m['companies'], (r, m['mfa']))
+    r = L(); s = kit.bearer(kit.token(r)); check('...then signs in with the password alone and can work', r.json().get('user') and c.get('/api/users', headers=s).status_code == 200, r.text)
+    check('the list of logins shows who chose to go without', {u['username']: (u['mfa_on'], u['mfa_waived']) for u in c.get('/api/users', headers=O).json()['users']}['second'] == (False, True))
+    check('...only for that login', c.post('/api/login', json={'username': 'owner', **j}).json() == {'mfa_required': True})
+    bkp = lambda: c.get('/api/admin/backup', headers=s)
+    r = bkp(); check('whole-system actions still ask again, for the password', r.status_code == 428 and 'code' not in r.json()['detail'], r.text[:200])
+    check('...a wrong one is refused', c.post('/api/me/confirm', headers=s, json={'password': 'nope'}).status_code == 400 and bkp().status_code == 428)
+    check('...the right one is enough', c.post('/api/me/confirm', headers=s, json=j).status_code == 200 and bkp().status_code == 200)
+    name = c.get('/api/me', headers=O).json()['companies'][0]['name']
+    r = c.post('/api/start/create', json={'name': name, 'owner_username': 'second', 'owner_password': kit.PW})
+    check('creating a company from the start screen needs no code then (stopped here only by the duplicate name)', r.status_code == 400 and 'code' not in r.json()['detail'].lower().replace('company code', ''), r.text)
+    check('turning it on again needs the password', c.post('/api/me/mfa/start', headers=s, json={}).status_code == 400)
+    key = base64.b32decode(c.post('/api/me/mfa/start', headers=s, json=j).json()['secret'])
+    r = c.post('/api/me/mfa/enable', headers=s, json={'code': mfa.code_at(key, now())})
+    check('...and then every sign-in asks for a code again', r.status_code == 200 and L().json() == {'mfa_required': True})
+    s = kit.bearer(kit.token(L(code=kit.code('second')))); off(password=kit.PW, code=kit.code('second')); con()
+    role = lambda n, x: c.put(f'/api/users/{uid[n]}', headers=O, json={'full_name': n, 'role': x, 'active': True}).status_code
+    needs = lambda n: c.get('/api/me', headers=kit.bearer(kit.token(c.post('/api/login', json={'username': n, **j})))).json()['mfa']['setup_needed']
+    check('someone who becomes an owner starts with it on, whatever they had before', [role('books', 'admin'), role('second', 'sales'), role('second', 'admin')] == [200] * 3 and needs('books') and needs('second'))
+    role('books', 'bookkeeper'); kit.enrol('second')
     with tx() as cur:
         log = {x['action'] for x in all_(cur, "SELECT DISTINCT action FROM audit_log WHERE action LIKE 'mfa%%'")}
         txt = str(all_(cur, "SELECT * FROM audit_log WHERE entity='user'"))

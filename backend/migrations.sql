@@ -100,6 +100,7 @@ ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_nonce text;
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_key text;                         -- which MSB_SECRET it was set up under
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_last_step bigint NOT NULL DEFAULT 0;
 ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_recovery text[] NOT NULL DEFAULT '{}';
+ALTER TABLE app_user ADD COLUMN IF NOT EXISTS mfa_waived boolean NOT NULL DEFAULT false;     -- an owner who chose to go without it (Settings, Security)
 
 -- Audit packs: period reports the owner can annotate and adjust before issuing them (every figure edit is kept with its reason)
 CREATE TABLE IF NOT EXISTS audit_pack (

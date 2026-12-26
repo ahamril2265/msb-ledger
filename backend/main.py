@@ -209,9 +209,10 @@ def system_log(cur, request: Request, username, action, detail=None):
 
 # ---------------- auth & context ----------------
 class Ctx:
-    def __init__(self, user, company_id, sid=None, mfa_on=False, confirmed=False, must_change=False):
+    def __init__(self, user, company_id, sid=None, mfa_on=False, confirmed=False, must_change=False, mfa_waived=False):
         self.user, self.cid = user, company_id
         self.sid = sid                                    # this session's row in user_session
+        self.mfa_waived = mfa_waived
         self.mfa_on, self.confirmed = mfa_on, confirmed   # confirmed: gave the password and a code in the last few minutes
         self.must_change = must_change                    # signed in with a temporary (or too weak) password: may only choose a new one
         self.role = user['role']
@@ -377,16 +378,16 @@ def signed_in(request: Request, x_company: Optional[str] = Header(None)) -> Ctx:
     token = request.cookies.get(_cookie(request, _portal(request))[0])
     if not token: raise HTTPException(401, 'Please sign in.')
     with tx() as cur:
-        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, u.mfa_on, u.must_change, s.id AS sid, coalesce(s.confirmed_until > now(), false) AS confirmed FROM user_session s JOIN app_user u ON u.id=s.user_id
+        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, u.mfa_on, u.mfa_waived, u.must_change, s.id AS sid, coalesce(s.confirmed_until > now(), false) AS confirmed FROM user_session s JOIN app_user u ON u.id=s.user_id
                          WHERE s.id=%s AND s.expires_at > now() AND u.active""", _sid(token))
         if not u: raise HTTPException(401, 'Please sign in.')
-        sid, mfa_on, confirmed, must_change = u.pop('sid'), u.pop('mfa_on'), u.pop('confirmed'), u.pop('must_change')
+        sid, mfa_on, confirmed, must_change, waived = (u.pop(k) for k in ('sid', 'mfa_on', 'confirmed', 'must_change', 'mfa_waived'))
         cid = None
         if x_company and x_company != 'ALL':
             if not re.fullmatch('[0-9]{1,9}', x_company): raise HTTPException(400, 'Unknown company.')
             c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
             cid = c and c['id']
-    return Ctx(u, cid, sid, mfa_on, confirmed, must_change)
+    return Ctx(u, cid, sid, mfa_on, confirmed, must_change, waived)
 
 
 def own_password(c: Ctx = Depends(signed_in)) -> Ctx:
@@ -395,7 +396,8 @@ def own_password(c: Ctx = Depends(signed_in)) -> Ctx:
 
 
 def _mfa_missing(c: Ctx):
-    return c.role == 'admin' and not c.mfa_on
+    """Owners are made to set it up, unless they have turned it off themselves (Settings, Security)."""
+    return c.role == 'admin' and not c.mfa_on and not c.mfa_waived
 
 
 def ctx(c: Ctx = Depends(own_password)) -> Ctx:
@@ -404,8 +406,8 @@ def ctx(c: Ctx = Depends(own_password)) -> Ctx:
 
 
 def _confirmed(c: Ctx):
-    """For actions that affect the whole system: a session alone is not enough, the password and a code are asked for again."""
-    if not c.confirmed: raise HTTPException(428, "Confirm it's you: your password and a code are needed for this.")
+    """For actions that affect the whole system: a session alone is not enough, the password (and a code, if two-step sign-in is on) is asked for again."""
+    if not c.confirmed: raise HTTPException(428, f"Confirm it's you: your password {'and a code are' if c.mfa_on else 'is'} needed for this.")
 
 
 def company(c: Ctx = Depends(ctx)) -> Ctx:
@@ -519,7 +521,7 @@ def mfa_enable(b: MfaCode, request: Request, response: Response, c: Ctx = Depend
         step = u['mfa_nonce'] and mfa.match(mfa.secret(SECRET, u['mfa_nonce']), b.code, 0)
         if not step: raise Rule("That code isn't right. Check that your phone's date and time are set automatically, then type the newest code.")
         codes = mfa.new_recovery_codes()
-        cur.execute("UPDATE app_user SET mfa_on=true, mfa_last_step=%s, mfa_recovery=%s WHERE id=%s", (step, [mfa.recovery_hash(x) for x in codes], u['id']))
+        cur.execute("UPDATE app_user SET mfa_on=true, mfa_last_step=%s, mfa_recovery=%s, mfa_waived=false WHERE id=%s", (step, [mfa.recovery_hash(x) for x in codes], u['id']))
         end_sessions(cur, u['id'])
         start_session(cur, request, response, u['id'], confirmed=True)
         engine.audit(cur, None, u['id'], 'user', u['id'], 'mfa_on', {})
@@ -538,24 +540,25 @@ def mfa_new_codes(b: Again, request: Request, c: Ctx = Depends(ctx)):
     return {'recovery_codes': codes}
 
 
-MFA_OFF = "UPDATE app_user SET mfa_on=false, mfa_nonce=NULL, mfa_key=NULL, mfa_last_step=0, mfa_recovery='{}'"
+MFA_OFF = "UPDATE app_user SET mfa_on=false, mfa_nonce=NULL, mfa_key=NULL, mfa_last_step=0, mfa_recovery='{}', mfa_waived=false"
 
 
 @app.post('/api/me/mfa/disable')
 def mfa_disable(b: Again, request: Request, c: Ctx = Depends(ctx)):
-    if c.role == 'admin': raise Rule('The owner login must keep two-step sign-in.')
+    """Turn it off for your own login, with the password and a code. An owner's choice is remembered, so they aren't asked to set it up
+    again; a reset, or a change of role, forgets it."""
     if not c.mfa_on: raise Rule('Two-step sign-in is off.')
     _verify_me(c, request, b.password, b.code)
     with tx() as cur:
         cur.execute(MFA_OFF + " WHERE id=%s", (c.user['id'],))
+        cur.execute("UPDATE app_user SET mfa_waived=(role='admin') WHERE id=%s", (c.user['id'],))
         engine.audit(cur, None, c.user['id'], 'user', c.user['id'], 'mfa_off', {})
     return {'ok': True}
 
 
 @app.post('/api/me/confirm')
 def confirm_me(b: Again, request: Request, c: Ctx = Depends(ctx)):
-    """Password and code again, before an action that affects the whole system. Holds for a few minutes, for this session only."""
-    if not c.mfa_on: raise Rule('Turn on two-step sign-in first.')
+    """Password (and code, if two-step sign-in is on) again, before an action that affects the whole system. Holds for a few minutes, for this session only."""
     _verify_me(c, request, b.password, b.code)
     with tx() as cur:
         cur.execute("UPDATE user_session SET confirmed_until = now() + make_interval(mins => %s) WHERE id=%s", (CONFIRM_MINUTES, c.sid))
@@ -1865,13 +1868,13 @@ def start_create(b: CreateWithOwner, request: Request, response: Response):
     except NeedCode:
         raise HTTPException(401, 'Type the code from your authenticator app as well.')
     if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
-    if not u['mfa_on']: raise HTTPException(403, 'Sign in once on the start screen first to set up two-step sign-in for the owner login.')
+    if not u['mfa_on'] and not u['mfa_waived']: raise HTTPException(403, 'Sign in once on the start screen first to set up two-step sign-in for the owner login.')
     with tx() as cur:
         change = _must_change(cur, u, b.owner_password)
     if change: raise HTTPException(403, 'Sign in once on the start screen first to choose a new password.')
     with tx() as cur:
         made = _create_company(cur, b, u['id'])
-        start_session(cur, request, response, u['id'], 'admin', confirmed=True)
+        start_session(cur, request, response, u['id'], 'admin', confirmed=u['mfa_on'])
     return {**made, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
 
 
@@ -2049,7 +2052,7 @@ class EditUser(BaseModel):
 def list_users(c: Ctx = Depends(ctx)):
     _owner(c)
     with tx() as cur:
-        rows = all_(cur, "SELECT id, username, full_name, role, active, mfa_on FROM app_user ORDER BY active DESC, role, username")
+        rows = all_(cur, "SELECT id, username, full_name, role, active, mfa_on, mfa_waived FROM app_user ORDER BY active DESC, role, username")
     return {'users': rows, 'roles': ROLE_NAMES, 'portals': {r: [p for p, roles in PORTALS.items() if r in roles] for r in ROLE_NAMES}}
 
 
@@ -2087,7 +2090,7 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
         if u['role'] == 'admin' and (b.role != 'admin' or not b.active) and \
                 one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active AND id<>%s", uid)['n'] == 0:
             raise Rule('There must always be at least one active owner login.')
-        cur.execute("UPDATE app_user SET full_name=%s, role=%s, active=%s WHERE id=%s", (b.full_name.strip(), b.role, b.active, uid))
+        cur.execute("UPDATE app_user SET full_name=%s, mfa_waived=mfa_waived AND role=%s, role=%s, active=%s WHERE id=%s", (b.full_name.strip(), b.role, b.role, b.active, uid))
         if b.reset_password or b.role != u['role'] or not b.active:      # new password, new role or switched off: their open sessions end
             end_sessions(cur, uid)
         pw = _temp_password(cur, uid) if b.reset_password else None

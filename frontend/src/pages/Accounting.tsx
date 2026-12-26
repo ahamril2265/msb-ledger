@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from 'react'
-import { useNavigate, useParams } from 'react-router-dom'
-import { ActionIcon, Alert, Badge, Button, Checkbox, FileInput, Grid, Group, NumberInput, Paper, Switch, Table, Text, TextInput, Title, Stack, Select, Modal } from '@mantine/core'
+import { useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { ActionIcon, Alert, Badge, Button, Checkbox, FileInput, Grid, Group, NumberInput, Paper, Switch, Table, Text, TextInput, Title, Stack, Select, Modal, Tabs } from '@mantine/core'
 import { notifications } from '@mantine/notifications'
 const notifyErr = (message: string) => notifications.show({ color: 'red', title: 'Not done', message })
 import { DateInput } from '@mantine/dates'
-import { IconBuildingPlus, IconChevronRight, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconBuilding, IconShieldLock, IconBuildingPlus, IconChevronRight, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { api, ok, session, download as saveFile } from '../api'
 import { codeFirstFilter } from '../components/Pickers'
+import SecurityPanel from '../components/SecurityPanel'
 import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
 
 const TYPE_NAMES: Record<string, string> = { asset: 'Assets', liability: 'Liabilities', equity: 'Equity', income: 'Income', cogs: 'Cost of sales', expense: 'Expenses' }
@@ -330,17 +331,35 @@ function CompanyProfile() {
 }
 
 export function Settings() {
-  const { company, companyId, reload, me } = useApp(); const nav = useNavigate()
+  const { me, company, companyId } = useApp(); const nav = useNavigate(); const [params, setParams] = useSearchParams()
+  const owner = me!.user.role === 'admin'; const tab = params.get('tab') || 'company'
+  return (
+    <>
+      <Group justify="space-between" mb="md"><Title order={2}>Settings</Title>
+        {owner && <Button variant="light" leftSection={<IconBuildingPlus size={16} />} onClick={() => nav('/setup')}>Set up a new company</Button>}</Group>
+      <Tabs value={tab} onChange={t => setParams(t === 'company' ? {} : { tab: t! }, { replace: true })} keepMounted={false}>
+        <Tabs.List mb="md">
+          <Tabs.Tab value="company" leftSection={<IconBuilding size={16} />}>Company</Tabs.Tab>
+          <Tabs.Tab value="security" leftSection={<IconShieldLock size={16} />}>Security</Tabs.Tab>
+          {owner && <Tabs.Tab value="backup" leftSection={<IconDatabaseExport size={16} />}>Backup & reset</Tabs.Tab>}
+        </Tabs.List>
+        <Tabs.Panel value="company">{companyId === 'ALL' || !company ? <Alert>Choose one company at the top first.</Alert> : <CompanySettings />}</Tabs.Panel>
+        <Tabs.Panel value="security"><SecurityPanel /></Tabs.Panel>
+        {owner && <Tabs.Panel value="backup"><BackupReset /></Tabs.Panel>}
+      </Tabs>
+    </>
+  )
+}
+
+function CompanySettings() {
+  const { company, reload, me } = useApp()
   const [lock, setLock] = useState<string | null>(company?.locked_until ?? null); const [sym, setSym] = useState(company?.currency_symbol ?? '')
   const [busy, setBusy] = useState(''); const [log, setLog] = useState<any>(null)
   useEffect(() => { setLock(company?.locked_until ?? null); setSym(company?.currency_symbol ?? '') }, [company?.id])
-  if (companyId === 'ALL' || !company) return <Alert>Choose one company at the top first.</Alert>
+  if (!company) return null
   const saveLock = async (v: string | null) => { await api('/company/lock', { method: 'PUT', body: { locked_until: v } }); ok(v ? `Locked up to ${fmtDate(v)}` : 'Period unlocked'); reload() }
   const reimport = async () => { setBusy('import'); try { setLog(await api(`/admin/reimport/${company.code}`, { method: 'POST' })); ok('Re-import finished'); reload() } finally { setBusy('') } }
   return (
-    <>
-      <Group justify="space-between" mb="md"><Title order={2}>Settings · {company.name}</Title>
-        {me!.user.role === 'admin' && <Button variant="light" leftSection={<IconBuildingPlus size={16} />} onClick={() => nav('/setup')}>Set up a new company</Button>}</Group>
       <Grid>
         <Grid.Col span={12}><CompanyProfile /></Grid.Col>
         <Grid.Col span={{ base: 12, md: 6 }}>
@@ -359,8 +378,6 @@ export function Settings() {
               <Button onClick={async () => { await api('/company/settings', { method: 'PUT', body: { currency_symbol: sym } }); ok('Saved'); reload() }}>Save</Button></Group>
           </Paper>
         </Grid.Col>
-        {me!.user.role === 'admin' && <Grid.Col span={12}><DeleteCompany /></Grid.Col>}
-        {me!.user.role === 'admin' && <Grid.Col span={12}><BackupReset /></Grid.Col>}
         {['SQL Account', 'Peachtree'].some(x => company.source_system?.startsWith(x)) && <Grid.Col span={12}>
           <Paper withBorder radius="md" p="md">
             <Text fw={700} mb="xs">Data from the old system</Text>
@@ -371,7 +388,7 @@ export function Settings() {
               {Number(log.opening_suspense) !== 0 && ` The old system's books were out by ${log.opening_suspense}; that amount sits in Opening Balance Suspense.`}</Alert>}
           </Paper>
         </Grid.Col>}
+        {me!.user.role === 'admin' && <Grid.Col span={12}><DeleteCompany /></Grid.Col>}
       </Grid>
-    </>
   )
 }

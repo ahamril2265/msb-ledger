@@ -54,24 +54,26 @@ export function TwoStepSetup({ password, onDone }: { password?: string; onDone: 
   )
 }
 
-/** Menu entry "Two-step sign-in": turn it on, get new recovery codes, or (not the owner) turn it off. */
-export function TwoStepModal({ opened, onClose }: { opened: boolean; onClose: () => void }) {
+/** "Two-step sign-in" (menu under your name, and Settings → Security): turn it on, get new recovery codes, or turn it off. */
+export function TwoStepModal({ opened, onClose, only }: { opened: boolean; onClose: () => void; only?: 'off' | 'codes' }) {
   const { me, reload } = useApp()
   const [password, setPassword] = useState(''); const [code, setCode] = useState(''); const [err, setErr] = useState(''); const [setup, setSetup] = useState(false); const [codes, setCodes] = useState<string[] | null>(null)
   const close = () => { setPassword(''); setCode(''); setErr(''); setSetup(false); setCodes(null); onClose(); reload() }
   const run = async (path: string, then: (r: any) => void) => { setErr(''); try { then(await api(path, { body: { password, code }, quiet: true })) } catch (e: any) { setErr(e.message) } }
   const m = me!.mfa
   return (
-    <Modal opened={opened} onClose={close} title="Two-step sign-in" closeOnClickOutside={false}>
+    <Modal opened={opened} onClose={close} title={only === 'off' ? 'Turn off two-step sign-in (2FA)' : only === 'codes' ? 'New recovery codes' : 'Two-step sign-in (2FA)'} closeOnClickOutside={false}>
       {codes ? <RecoveryCodes codes={codes} onDone={close} /> : setup ? <TwoStepSetup password={password} onDone={() => { ok('Two-step sign-in is on'); close() }} />
         : m.on ? <Stack>
-          <Text size="sm"><b>On.</b> Signing in asks for a code from your authenticator app. Recovery codes left: {m.codes_left}.</Text>
+          {only === 'off' ? <Alert color="orange" variant="light">Signing in will need only your password{me!.user.role === 'admin' ? ', so anyone who learns it can see, change and delete everything. Use a long password you use nowhere else' : ''}. You can turn this on again at any time.</Alert>
+            : only === 'codes' ? <Text size="sm">You get ten new recovery codes, and the old ones stop working. Left now: {m.codes_left}.</Text>
+            : <Text size="sm"><b>On.</b> Signing in asks for a code from your authenticator app. Recovery codes left: {m.codes_left}.</Text>}
           <PasswordInput label="Password" value={password} onChange={e => setPassword(e.currentTarget.value)} autoComplete="current-password" data-autofocus />
           <CodeInput value={code} onChange={setCode} />
           {err && <Alert color="red">{err}</Alert>}
           <Group justify="flex-end">
-            {me!.user.role !== 'admin' && <Button color="red" variant="light" disabled={!password || !code} onClick={() => run('/me/mfa/disable', () => { ok('Two-step sign-in is off'); close() })}>Turn off</Button>}
-            <Button disabled={!password || !code} onClick={() => run('/me/mfa/codes', r => setCodes(r.recovery_codes))}>New recovery codes</Button></Group>
+            {only !== 'codes' && <Button color="red" variant={only ? 'filled' : 'light'} disabled={!password || !code} onClick={() => run('/me/mfa/disable', () => { ok('Two-step sign-in is off'); close() })}>Turn off</Button>}
+            {only !== 'off' && <Button disabled={!password || !code} onClick={() => run('/me/mfa/codes', r => setCodes(r.recovery_codes))}>New recovery codes</Button>}</Group>
         </Stack>
         : <form onSubmit={e => { e.preventDefault(); setSetup(true) }}><Stack>
           <Text size="sm">With this on, signing in needs your password <b>and</b> a code from an app on your phone, so a stolen password is not enough.</Text>
@@ -83,8 +85,9 @@ export function TwoStepModal({ opened, onClose }: { opened: boolean; onClose: ()
 }
 
 /** The server asks to confirm who you are before backup, restore, reset, deleting a company or changing owner logins:
- *  this asks for the password and a code, then the original request is sent again. */
+ *  this asks for the password (and a code, if two-step sign-in is on), then the original request is sent again. */
 export function ConfirmHost() {
+  const needCode = !!useApp().me?.mfa.on
   const [ask, setAsk] = useState<((yes: boolean) => void) | null>(null)
   const [password, setPassword] = useState(''); const [code, setCode] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false)
   useEffect(() => { onConfirm(() => new Promise<boolean>(res => { setPassword(''); setCode(''); setErr(''); setAsk(() => res) })); return () => onConfirm(null) }, [])
@@ -96,11 +99,11 @@ export function ConfirmHost() {
   return (
     <Modal opened={!!ask} onClose={() => end(false)} title="Confirm it's you" zIndex={400} closeOnClickOutside={false}>
       <form onSubmit={go}><Stack>
-        <Text size="sm">This affects the whole system, so type your password and a code again. You won't be asked again for 5 minutes.</Text>
+        <Text size="sm">This affects the whole system, so type your password{needCode ? ' and a code' : ''} again. You won't be asked again for 5 minutes.</Text>
         <PasswordInput label="Password" value={password} onChange={e => setPassword(e.currentTarget.value)} autoComplete="current-password" data-autofocus />
-        <CodeInput value={code} onChange={setCode} />
+        {needCode && <CodeInput value={code} onChange={setCode} />}
         {err && <Alert color="red">{err}</Alert>}
-        <Group justify="flex-end"><Button variant="default" onClick={() => end(false)}>Cancel</Button><Button type="submit" loading={busy} disabled={!password || !code}>Confirm</Button></Group>
+        <Group justify="flex-end"><Button variant="default" onClick={() => end(false)}>Cancel</Button><Button type="submit" loading={busy} disabled={!password || (needCode && !code)}>Confirm</Button></Group>
       </Stack></form>
     </Modal>
   )

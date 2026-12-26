@@ -55,10 +55,10 @@ export default function App() {
       <PasswordForm onDone={reload} />
       <Button variant="subtle" size="xs" mt="md" onClick={logout}>Sign out</Button></Paper></Center>
   )
-  // owners must have two-step sign-in: until it is on, the server refuses everything else
+  // owners start with two-step sign-in: until it is set up, the server refuses everything else (they can turn it off later under Settings → Security)
   if (me.mfa.setup_needed) return (
     <Center mih="100vh" p="md"><Paper withBorder radius="lg" p="xl" maw={560} w="100%"><Title order={3}>Protect your owner login</Title>
-      <Text c="dimmed" size="sm" mb="md">The owner can see, change and delete everything, so signing in needs a code from your phone as well as your password. Set it up once now.</Text>
+      <Text c="dimmed" size="sm" mb="md">The owner can see, change and delete everything, so signing in needs a code from your phone as well as your password. Set it up once now; you can turn it off later under Settings → Security.</Text>
       <TwoStepSetup onDone={reload} />
       <Button variant="subtle" size="xs" mt="md" onClick={logout}>Sign out</Button></Paper></Center>
   )

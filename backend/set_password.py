@@ -23,7 +23,7 @@ if __name__ == '__main__':
         if not u:
             sys.exit(f"No user called {name}. Use --list to see them.")
         if args[0] == '--reset-mfa':
-            cur.execute("UPDATE app_user SET mfa_on=false, mfa_nonce=NULL, mfa_key=NULL, mfa_last_step=0, mfa_recovery='{}' WHERE id=%s", (u['id'],))
+            cur.execute("UPDATE app_user SET mfa_on=false, mfa_nonce=NULL, mfa_key=NULL, mfa_last_step=0, mfa_recovery='{}', mfa_waived=false WHERE id=%s", (u['id'],))
             what, said = 'mfa_reset', f'Two-step sign-in is off for {name}.'
         else:
             pw = getpass.getpass('New password: ')

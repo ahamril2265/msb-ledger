@@ -149,7 +149,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 ## 10. Security (1 min, optional)
 
 - **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the dashboard, the chart of accounts or any balances.
-- **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago).
+- **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago). An owner who prefers to go without can turn it off under *Settings → Security*, with the password and a code.
 - **Wrong passwords:** after **5** wrong passwords the next try has to wait 30 seconds, then 1 minute, 2 minutes and so on ("Too many wrong passwords or codes…"). Try it with `store`: in a browser that has never signed in as `store`, so nobody else is held up.
 - **Weak passwords:** try `password1234` or the company's name as a new password: refused.
 - **Password changes:** changing your password (*menu under your name*) signs out every other session of that login immediately.
