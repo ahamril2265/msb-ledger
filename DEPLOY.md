@@ -21,7 +21,7 @@ The commands below use `$env:...` for one-off runs. Putting the same values in `
 ## 2. Load the data into Neon (on the office PC)
 Pick one.
 
-**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` asks for the setup code (`MSB_SETUP_CODE`, step 5) and then opens the New Company Setup wizard; its last step creates the owner login, and the owner then sets up an authenticator app. Without the code nobody can claim the empty system.
+**For the demo / judges: empty start (current choice).** Wipes Neon completely: no companies and no logins. The first visit to `/admin` asks for the setup code (`MSB_SETUP_CODE`, step 5) and then opens the New Company Setup wizard; its last step creates the owner login, and the owner is then offered two-step sign-in with an authenticator app (recommended on the live site; *Not now* skips it). Without the code nobody can claim the empty system.
 ```powershell
 $env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes

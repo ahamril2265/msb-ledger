@@ -238,7 +238,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
         </SimpleGrid>
       </Page>) },
     ...(firstRun ? [{ label: 'Your login', page: (
-      <Page icon={IconUserShield} title="Your owner login" intro="You'll use this to sign in from now on, together with a code from an authenticator app on your phone (set up right after this). The owner can see and change everything, approve orders and set up more companies.">
+      <Page icon={IconUserShield} title="Your owner login" intro="You'll use this to sign in from now on, ideally together with a code from an authenticator app on your phone (offered right after this). The owner can see and change everything, approve orders and set up more companies.">
         <Stack maw={420}>
           <TextInput label="Your name" placeholder="Business Owner" value={f.owner_full_name} onChange={e => set({ owner_full_name: e.currentTarget.value })} />
           <TextInput label="Username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" description="No spaces. Not case sensitive." />

@@ -405,11 +405,21 @@ def two_step():
     role = lambda n, x: c.put(f'/api/users/{uid[n]}', headers=O, json={'full_name': n, 'role': x, 'active': True}).status_code
     needs = lambda n: c.get('/api/me', headers=kit.bearer(kit.token(c.post('/api/login', json={'username': n, **j})))).json()['mfa']['setup_needed']
     check('someone who becomes an owner starts with it on, whatever they had before', [role('books', 'admin'), role('second', 'sales'), role('second', 'admin')] == [200] * 3 and needs('books') and needs('second'))
-    role('books', 'bookkeeper'); kit.enrol('second')
+    # "Not now" on the owner's setup screen
+    skip = lambda h_: c.post('/api/me/mfa/skip', headers=h_).status_code
+    t = kit.bearer(kit.token(L())); check('the owner being asked sees nothing until they set it up or skip', c.get('/api/users', headers=t).status_code == 403)
+    check('an owner can choose "Not now" and carry on', skip(t) == 200 and c.get('/api/users', headers=t).status_code == 200 and not c.get('/api/me', headers=t).json()['mfa']['setup_needed'])
+    check('...it is remembered at the next sign-in, and backup still asks for the password', not needs('second') and c.get('/api/admin/backup', headers=t).status_code == 428)
+    check('...it cannot be used to turn 2FA off, or by staff or strangers', [skip(O), skip(kit.sign_in(c, 'store')), skip({})] == [400, 400, 401]
+          and c.post('/api/login', json={'username': 'owner', **j}).json() == {'mfa_required': True})
+    r = c.post('/api/users', headers=O, json={'username': 'fresh', 'full_name': 'Fresh Owner', 'role': 'admin'})
+    uid['fresh'] = r.json()['id']; t = kit.bearer(kit.token(c.post('/api/login', json={'username': 'fresh', 'password': r.json()['login']['password']})))
+    check('...nor before a temporary password is changed', skip(t) == 403)
+    role('books', 'bookkeeper'); role('fresh', 'sales'); kit.enrol('second')
     with tx() as cur:
         log = {x['action'] for x in all_(cur, "SELECT DISTINCT action FROM audit_log WHERE action LIKE 'mfa%%'")}
         txt = str(all_(cur, "SELECT * FROM audit_log WHERE entity='user'"))
-    check('turning on, off, reset and recovery-code use are logged', {'mfa_on', 'mfa_off', 'mfa_reset', 'mfa_recovery_used'} <= log, log)
+    check('turning on, off, reset and recovery-code use are logged', {'mfa_on', 'mfa_off', 'mfa_skipped', 'mfa_reset', 'mfa_recovery_used'} <= log, log)
     check('...without keys or codes', sec['secret'] not in txt and not any(x in txt for x in rec) and kit.PW not in txt)
     # a different MSB_SECRET
     with tx() as cur: cur.execute("UPDATE app_user SET mfa_key='elsewhere' WHERE username='second'")

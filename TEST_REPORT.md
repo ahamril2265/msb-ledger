@@ -5,7 +5,7 @@ The full log is in [TEST_RESULTS.txt](TEST_RESULTS.txt). Re-run with:
 ```powershell
 cd E:\MSB\msb-ledger\backend; $env:MSB_DSN="host=localhost port=5434 dbname=msbledger_test user=msb"; python setup_db.py --reset; python seed_demo.py; python test_system.py
 ```
-Seven more suites, 479 checks, each on a scratch database it creates and drops: `test_first_run` (116), `test_audit_pack` (42), `test_chart_of_accounts` (32), `test_opening_balances` (32), `test_stock_locations` (86: locations on every document, transfers, the till, the report and its Excel file, old backups; after every step the places must add up to the stock and the ledger), `test_security` (141: sessions, passwords, sign-in limits, roles, audit trail, odd input, settings, two-step sign-in) and `test_database_role` (30: the app on the limited database login). Also `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
+Seven more suites, 484 checks, each on a scratch database it creates and drops: `test_first_run` (116), `test_audit_pack` (42), `test_chart_of_accounts` (32), `test_opening_balances` (32), `test_stock_locations` (86: locations on every document, transfers, the till, the report and its Excel file, old backups; after every step the places must add up to the stock and the ledger), `test_security` (146: sessions, passwords, sign-in limits, roles, audit trail, odd input, settings, two-step sign-in) and `test_database_role` (30: the app on the limited database login). Also `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
 
 The tests run on a **separate test database** (`msbledger_test`), so the demo data is untouched. The script refuses to run against any other database.
 

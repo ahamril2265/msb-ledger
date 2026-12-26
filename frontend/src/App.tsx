@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { Box, Button, Center, Loader, Paper, Stack, Text, Title } from '@mantine/core'
 import { useApp } from './app-context'
-import { PORTAL } from './api'
+import { PORTAL, api } from './api'
 import Layout from './components/Layout'
 import Login from './pages/Login'
 import Dashboard from './pages/Dashboard'
@@ -55,11 +55,11 @@ export default function App() {
       <PasswordForm onDone={reload} />
       <Button variant="subtle" size="xs" mt="md" onClick={logout}>Sign out</Button></Paper></Center>
   )
-  // owners start with two-step sign-in: until it is set up, the server refuses everything else (they can turn it off later under Settings → Security)
+  // owners are asked to set up two-step sign-in first: until they do, or choose "Not now", the server refuses everything else
   if (me.mfa.setup_needed) return (
     <Center mih="100vh" p="md"><Paper withBorder radius="lg" p="xl" maw={560} w="100%"><Title order={3}>Protect your owner login</Title>
-      <Text c="dimmed" size="sm" mb="md">The owner can see, change and delete everything, so signing in needs a code from your phone as well as your password. Set it up once now; you can turn it off later under Settings → Security.</Text>
-      <TwoStepSetup onDone={reload} />
+      <Text c="dimmed" size="sm" mb="md">The owner can see, change and delete everything, so it's best if signing in needs a code from your phone as well as your password.</Text>
+      <TwoStepSetup onDone={reload} onSkip={async () => { await api('/me/mfa/skip', { method: 'POST' }); await reload() }} />
       <Button variant="subtle" size="xs" mt="md" onClick={logout}>Sign out</Button></Paper></Center>
   )
   if (!ALLOWED[portal].includes(me.user.role)) return (

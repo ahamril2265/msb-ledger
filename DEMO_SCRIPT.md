@@ -14,7 +14,7 @@ Every figure below was worked out by hand and checked against the system in a fu
    - signed in as owner: *Settings → Backup & reset → Download backup*, then *Reset everything* (type `RESET`); or
    - on the office PC: `python seed_sample.py --empty --yes` with `DATABASE_URL` set to Neon (see DEPLOY.md).
 2. Open https://msb-ledger.vercel.app/admin and check that it shows **Start MSB Ledger**.
-3. Have the **setup code** at hand (the `MSB_SETUP_CODE` value in Vercel) and a phone with an **authenticator app** (Google Authenticator, Microsoft Authenticator or Authy) for the owner login.
+3. Have the **setup code** at hand (the `MSB_SETUP_CODE` value in Vercel) and a phone with an **authenticator app** (Google Authenticator, Microsoft Authenticator or Authy) for the owner login. No phone needed if you choose **Not now** in step 1, but then the 2FA part of the security step can't be shown.
 4. Have a second browser window ready (or a phone) for the field-sales page, and a tablet if you have one for the till.
 
 **Logins.** None exist until setup finishes. At the *Your login* step you create the owner. Tick *Also create a login for each staff role* so every page can be tried. Each gets its own temporary password, shown **once** when setup finishes: click *Copy all* and keep the list open for the demo. The first time each one signs in, it asks for a new password of 12 characters or more (for example four unrelated words). The temporary ones stop working after 24 hours.
@@ -50,7 +50,7 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 | Defaults | 30 days, B$ 5,000 credit limit | Used automatically for new customers and suppliers |
 | Your login | Owner name, username, password typed twice | Tick the staff logins |
 
-**Finish** signs you in as the owner and shows the staff passwords. Click **Open**: *Protect your owner login* asks you to scan a QR code with the authenticator app and type the 6-digit code. Save the recovery codes, and you're on an empty dashboard.
+**Finish** signs you in as the owner and shows the staff passwords. Click **Open**: *Protect your owner login* asks you to scan a QR code with the authenticator app and type the 6-digit code. Save the recovery codes, and you're on an empty dashboard. (Or click **Not now** to skip it; it can be turned on later under *Settings → Security*.)
 
 ## 2. Opening balance and master data (2 min)
 
@@ -149,7 +149,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 ## 10. Security (1 min, optional)
 
 - **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the dashboard, the chart of accounts or any balances.
-- **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago). An owner who prefers to go without can turn it off under *Settings → Security*, with the password and a code.
+- **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago). An owner who prefers to go without can choose *Not now* at the first sign-in, or turn it off under *Settings → Security*, with the password and a code.
 - **Wrong passwords:** after **5** wrong passwords the next try has to wait 30 seconds, then 1 minute, 2 minutes and so on ("Too many wrong passwords or codes…"). Try it with `store`: in a browser that has never signed in as `store`, so nobody else is held up.
 - **Weak passwords:** try `password1234` or the company's name as a new password: refused.
 - **Password changes:** changing your password (*menu under your name*) signs out every other session of that login immediately.

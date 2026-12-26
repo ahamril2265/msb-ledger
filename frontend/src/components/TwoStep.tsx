@@ -25,8 +25,8 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
   )
 }
 
-/** Scan, type the first code, keep the recovery codes. Password: needed unless this is the forced setup right after signing in. */
-export function TwoStepSetup({ password, onDone }: { password?: string; onDone: () => void }) {
+/** Scan, type the first code, keep the recovery codes. Password: needed unless this is the owner's setup right after signing in, which can also be skipped (onSkip). */
+export function TwoStepSetup({ password, onDone, onSkip }: { password?: string; onDone: () => void; onSkip?: () => Promise<void> }) {
   const [s, setS] = useState<{ secret: string; qr: { size: number; path: string } } | null>(null)
   const [code, setCode] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [codes, setCodes] = useState<string[] | null>(null)
   useEffect(() => { api('/me/mfa/start', { body: { password: password ?? null }, quiet: true }).then(setS).catch(e => setErr(e.message)) }, [])
@@ -35,7 +35,9 @@ export function TwoStepSetup({ password, onDone }: { password?: string; onDone: 
     try { setCodes((await api<{ recovery_codes: string[] }>('/me/mfa/enable', { body: { code }, quiet: true })).recovery_codes) } catch (x: any) { setErr(x.message) } finally { setBusy(false) }
   }
   if (codes) return <RecoveryCodes codes={codes} onDone={onDone} />
-  if (!s) return err ? <Alert color="red">{err}</Alert> : <Loader />
+  const skip = async () => { setBusy(true); try { await onSkip!() } catch { /* shown */ } finally { setBusy(false) } }
+  const notNow = onSkip && <Button variant="default" disabled={busy} onClick={skip}>Not now</Button>
+  if (!s) return err ? <Stack><Alert color="red">{err}</Alert>{notNow && <Group>{notNow}</Group>}</Stack> : <Loader />
   return (
     <form onSubmit={enable}><Stack>
       <List size="sm" spacing={4} type="ordered">
@@ -49,7 +51,8 @@ export function TwoStepSetup({ password, onDone }: { password?: string; onDone: 
         <div style={{ flex: 1, minWidth: 180 }}><Text size="sm" c="dimmed">Can't scan? Type this key into the app:</Text><Code display="block" mt={4} style={{ wordBreak: 'normal', whiteSpace: 'normal' }}>{s.secret.match(/.{1,4}/g)!.join(' ')}</Code></div>
       </Group>
       <CodeInput value={code} onChange={setCode} recovery={false} autoFocus error={err || undefined} />
-      <Group justify="flex-end"><Button type="submit" loading={busy} disabled={code.replace(/\s/g, '').length !== 6} leftSection={<IconShieldCheck size={16} />}>Turn on</Button></Group>
+      {onSkip && <Text size="xs" c="dimmed">If you choose <b>Not now</b>, your password alone opens everything. You can turn this on later under Settings → Security.</Text>}
+      <Group justify="flex-end">{notNow}<Button type="submit" loading={busy} disabled={code.replace(/\s/g, '').length !== 6} leftSection={<IconShieldCheck size={16} />}>Turn on</Button></Group>
     </Stack></form>
   )
 }

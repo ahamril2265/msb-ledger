@@ -396,7 +396,7 @@ def own_password(c: Ctx = Depends(signed_in)) -> Ctx:
 
 
 def _mfa_missing(c: Ctx):
-    """Owners are made to set it up, unless they have turned it off themselves (Settings, Security)."""
+    """Owners are asked to set it up before anything else, until they do, or choose to go without ("Not now", or Settings, Security)."""
     return c.role == 'admin' and not c.mfa_on and not c.mfa_waived
 
 
@@ -526,6 +526,16 @@ def mfa_enable(b: MfaCode, request: Request, response: Response, c: Ctx = Depend
         start_session(cur, request, response, u['id'], confirmed=True)
         engine.audit(cur, None, u['id'], 'user', u['id'], 'mfa_on', {})
     return {'recovery_codes': codes}
+
+
+@app.post('/api/me/mfa/skip')
+def mfa_skip(c: Ctx = Depends(own_password)):
+    """"Not now" on the owner's setup screen. Only for a login that is being asked: it can't switch off two-step sign-in that is on."""
+    if not _mfa_missing(c): raise Rule('There is nothing to skip.')
+    with tx() as cur:
+        if one(cur, "UPDATE app_user SET mfa_waived=true WHERE id=%s AND role='admin' AND NOT mfa_on AND NOT mfa_waived RETURNING id", c.user['id']):
+            engine.audit(cur, None, c.user['id'], 'user', c.user['id'], 'mfa_skipped', {})
+    return {'ok': True}
 
 
 @app.post('/api/me/mfa/codes')
