@@ -5,6 +5,7 @@ import { useDebouncedValue } from '@mantine/hooks'
 import { IconPlus, IconSearch, IconTrash, IconBarcode } from '@tabler/icons-react'
 import { api, ok } from '../api'
 import { CategoryManager, CategorySelect } from '../components/Categories'
+import { Places, useLocations } from '../components/Locations'
 import { useApp, DOC_NAMES, fmtDate, qty as fq } from '../app-context'
 
 export function Items() {
@@ -28,7 +29,7 @@ export function Items() {
             return (
               <Table.Tr key={r.id} className="clickable" onClick={() => nav('/items/' + r.id)}>
                 <Table.Td fw={600}>{r.code}</Table.Td><Table.Td>{r.description}</Table.Td><Table.Td c="dimmed">{r.item_group}</Table.Td>
-                <Table.Td className="num"><Group gap={6} justify="flex-end" wrap="nowrap">{isLow && <Badge size="xs" color="orange">Reorder</Badge>}<span>{fq(r.qty_on_hand)} {r.base_uom}</span></Group></Table.Td>
+                <Table.Td className="num"><Group gap={6} justify="flex-end" wrap="nowrap">{isLow && <Badge size="xs" color="orange">Reorder</Badge>}<span>{fq(r.qty_on_hand)} {r.base_uom}</span></Group><Places item={r} /></Table.Td>
                 <Table.Td className="num" c="dimmed">{Number(r.reorder_level) ? fq(r.reorder_level) : ''}</Table.Td>
                 <Table.Td className="num">{money(r.sell_price, { symbol: false })}</Table.Td>
                 {cost && <Table.Td className="num">{Number(r.avg_cost).toFixed(4)}</Table.Td>}{cost && <Table.Td className="num">{money(r.stock_value, { symbol: false })}</Table.Td>}
@@ -42,17 +43,18 @@ export function Items() {
 }
 
 export function ItemView() {
-  const { id } = useParams(); const nav = useNavigate(); const { money, me, can, tick } = useApp(); const [it, setIt] = useState<any>(null)
+  const { id } = useParams(); const nav = useNavigate(); const { money, me, can, tick } = useApp(); const [it, setIt] = useState<any>(null); const locs = useLocations()
   useEffect(() => { api(`/items/${id}`).then(setIt) }, [id, tick])
   if (!it) return null
   const cost = me!.sees_cost
   return (
     <>
       <Group justify="space-between" mb="md"><div><Title order={2}>{it.description}</Title><Text c="dimmed">{it.code}{it.item_group ? ' · ' + it.item_group : ''}{it.barcode ? ' · barcode ' + it.barcode : ''}</Text></div>
-        <Group>{can('stock') && <Button variant="light" onClick={() => nav('/new/AJ')}>Adjust stock</Button>}{can('stock') && <Button variant="default" onClick={() => nav('/items/new?edit=' + it.id)}>Edit</Button>}</Group></Group>
+        <Group>{can('stock') && locs.many && <Button variant="light" onClick={() => nav('/new/ST?item=' + it.id)}>Move stock</Button>}{can('stock') && <Button variant="light" onClick={() => nav('/new/AJ')}>Adjust stock</Button>}{can('stock') && <Button variant="default" onClick={() => nav('/items/new?edit=' + it.id)}>Edit</Button>}</Group></Group>
       <Grid mb="md">
         <Grid.Col span={{ base: 6, md: 3 }}><Paper withBorder radius="md" p="md"><Text size="sm" c="dimmed">In stock</Text><Text className="kpi-value">{fq(it.qty_on_hand)} {it.base_uom}</Text>
-          {Number(it.reorder_level) > 0 && <Text size="xs" c={Number(it.qty_on_hand) <= Number(it.reorder_level) ? 'orange' : 'dimmed'}>Reorder at {fq(it.reorder_level)}</Text>}</Paper></Grid.Col>
+          {Number(it.reorder_level) > 0 && <Text size="xs" c={Number(it.qty_on_hand) <= Number(it.reorder_level) ? 'orange' : 'dimmed'}>Reorder at {fq(it.reorder_level)}</Text>}
+          {locs.all.length > 1 && (it.locations || []).map((l: any) => <Group key={l.id} justify="space-between" gap={6}><Text size="sm" c="dimmed">{l.name}</Text><Text size="sm" fw={600}>{fq(l.qty)}</Text></Group>)}</Paper></Grid.Col>
         {cost && <Grid.Col span={{ base: 6, md: 3 }}><Paper withBorder radius="md" p="md"><Text size="sm" c="dimmed">Average cost</Text><Text className="kpi-value">{money(it.avg_cost)}</Text><Text size="xs" c="dimmed">weighted average per {it.base_uom}</Text></Paper></Grid.Col>}
         {cost && <Grid.Col span={{ base: 6, md: 3 }}><Paper withBorder radius="md" p="md"><Text size="sm" c="dimmed">Stock value</Text><Text className="kpi-value">{money(it.stock_value)}</Text></Paper></Grid.Col>}
         <Grid.Col span={{ base: 6, md: 3 }}><Paper withBorder radius="md" p="md"><Text size="sm" c="dimmed">Selling units</Text>
@@ -61,9 +63,9 @@ export function ItemView() {
       {cost && it.moves && <Paper withBorder radius="md" p="md">
         <Text fw={600} mb="xs">Stock card (every movement, newest first)</Text>
         <Table highlightOnHover verticalSpacing={4} fz="sm">
-          <Table.Thead><Table.Tr><Table.Th>Date</Table.Th><Table.Th>Document</Table.Th><Table.Th className="num">In / out</Table.Th><Table.Th className="num">Unit cost</Table.Th><Table.Th className="num">Value</Table.Th><Table.Th className="num">Balance</Table.Th><Table.Th className="num">Avg cost after</Table.Th></Table.Tr></Table.Thead>
+          <Table.Thead><Table.Tr><Table.Th>Date</Table.Th><Table.Th>Document</Table.Th>{locs.all.length > 1 && <Table.Th>Location</Table.Th>}<Table.Th className="num">In / out</Table.Th><Table.Th className="num">Unit cost</Table.Th><Table.Th className="num">Value</Table.Th><Table.Th className="num">{locs.all.length > 1 ? 'Balance (all places)' : 'Balance'}</Table.Th><Table.Th className="num">Avg cost after</Table.Th></Table.Tr></Table.Thead>
           <Table.Tbody>{it.moves.map((m: any, i: number) => (
-            <Table.Tr key={i} className="clickable" onClick={() => nav('/doc/' + m.document_id)}><Table.Td>{fmtDate(m.move_date)}</Table.Td><Table.Td>{DOC_NAMES[m.doc_type]} {m.doc_no}</Table.Td>
+            <Table.Tr key={i} className="clickable" onClick={() => nav('/doc/' + m.document_id)}><Table.Td>{fmtDate(m.move_date)}</Table.Td><Table.Td>{DOC_NAMES[m.doc_type]} {m.doc_no}</Table.Td>{locs.all.length > 1 && <Table.Td>{m.location}</Table.Td>}
               <Table.Td className="num" c={Number(m.qty) < 0 ? 'red.7' : 'teal.7'}>{Number(m.qty) > 0 ? '+' : ''}{fq(m.qty)}</Table.Td><Table.Td className="num">{Number(m.unit_cost).toFixed(4)}</Table.Td>
               <Table.Td className="num">{money(m.value, { symbol: false })}</Table.Td><Table.Td className="num">{fq(m.qty_after)}</Table.Td><Table.Td className="num">{Number(m.avg_cost_after).toFixed(4)}</Table.Td></Table.Tr>))}
           </Table.Tbody>

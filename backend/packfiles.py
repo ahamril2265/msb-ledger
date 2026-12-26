@@ -153,11 +153,65 @@ def pdf(meta, co, reps):
 
 
 # ---------------------------------------------------------------- Excel
-def xlsx(meta, co, reps):
-    from openpyxl import Workbook
+def _sheet(ws, company, rep):
+    """Write one report (auditpack's common shape) onto a worksheet."""
     from openpyxl.comments import Comment
     from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
     from openpyxl.utils import get_column_letter
+    yellow = PatternFill('solid', fgColor='FFF3BF'); head_fill = PatternFill('solid', fgColor='E9ECEF')
+    thin = Side(style='thin'); bold = Font(bold=True)
+    ws.cell(1, 1, rep['title']).font = Font(bold=True, size=13)
+    ws.cell(2, 1, f'{company} · {rep["subtitle"]}').font = Font(italic=True, color='555555')
+    r0 = 3
+    for w in rep.get('warnings') or []:
+        ws.cell(r0, 1, f'Warning: {w}').font = Font(bold=True, color='B42318'); r0 += 1
+    cols = rep['columns']
+    hr = r0 + 1
+    for j, c in enumerate(cols, 1):
+        cell = ws.cell(hr, j, c['label']); cell.font = bold; cell.fill = head_fill; cell.border = Border(bottom=thin)
+        if c['kind'] in ('money', 'qty'): cell.alignment = Alignment(horizontal='right')
+    rr = hr
+    for r in rep['rows']:
+        if r.get('hidden'): continue
+        rr += 1
+        if r['kind'] in ('heading', 'note'):
+            ws.cell(rr, 1, r['label']).font = Font(bold=r['kind'] == 'heading', italic=r['kind'] == 'note'); continue
+        for j, c in enumerate(cols, 1):
+            if c['key'] == 'label': v = r['label']
+            else:
+                raw = r['cells'].get(c['key'])
+                v = float(_dec(raw)) if c['kind'] in ('money', 'qty') and _dec(raw) is not None else (None if raw is None else raw)
+            cell = ws.cell(rr, j, v)
+            if c['kind'] == 'money' or (r.get('money') and c['kind'] == 'qty'): cell.number_format = '#,##0.00;(#,##0.00)'
+            elif c['kind'] == 'qty': cell.number_format = '#,##0.####'
+            if r['kind'] in ('total', 'grand'): cell.font = bold; cell.border = Border(top=thin, bottom=Side(style='double') if r['kind'] == 'grand' else None)
+            if c['key'] in (r.get('edited') or {}):
+                cell.fill = yellow
+                cell.comment = Comment(f'Ledger figure: {_money(r["edited"][c["key"]])}. Changed in the audit pack; see Schedule of edits.', 'MSB Ledger')
+            if c['key'] == 'label' and r.get('label_original'):
+                cell.fill = yellow; cell.comment = Comment(f'Ledger wording: {r["label_original"]}', 'MSB Ledger')
+    if rep.get('note'):
+        ws.cell(rr + 2, 1, 'Note').font = bold; ws.cell(rr + 3, 1, rep['note'])
+    for j, c in enumerate(cols, 1):
+        ws.column_dimensions[get_column_letter(j)].width = 16 if c['kind'] in ('money', 'qty') else 14 if c['kind'] == 'date' else 48
+    ws.freeze_panes = ws.cell(hr + 1, 1)
+    for row in ws.iter_rows():                    # names people typed are text, never formulas
+        for cell in row:
+            if cell.data_type == 'f': cell.data_type = 's'
+
+
+def report_xlsx(company, rep):
+    """One report as a workbook of its own."""
+    from openpyxl import Workbook
+    wb = Workbook(); ws = wb.active; ws.title = rep['title'][:31]
+    _sheet(ws, company, rep)
+    buf = io.BytesIO(); wb.save(buf)
+    return buf.getvalue()
+
+
+def xlsx(meta, co, reps):
+    from openpyxl import Workbook
+    from openpyxl.styles import Font
     wb = Workbook()
     cover = wb.active; cover.title = 'Cover'
     final = meta['status'] == 'final'
@@ -169,48 +223,11 @@ def xlsx(meta, co, reps):
         cover.cell(i, 1, v).font = Font(bold=bold, size=14 if i == 1 else 11)
     if meta.get('cover_note'): cover.cell(len(rows) + 2, 1, 'Notes').font = Font(bold=True); cover.cell(len(rows) + 3, 1, meta['cover_note'])
     cover.column_dimensions['A'].width = 100
-    yellow = PatternFill('solid', fgColor='FFF3BF'); head_fill = PatternFill('solid', fgColor='E9ECEF')
-    thin = Side(style='thin'); bold = Font(bold=True)
     used = set()
     for rep in reps:
         name = rep['title'][:28].replace(':', '').replace('/', '-').replace('?', '').replace('*', '').replace('[', '').replace(']', '')
         while name in used: name = name[:26] + '_'
         used.add(name)
-        ws = wb.create_sheet(name)
-        ws.cell(1, 1, rep['title']).font = Font(bold=True, size=13)
-        ws.cell(2, 1, f'{co["name"]} · {rep["subtitle"]}').font = Font(italic=True, color='555555')
-        r0 = 3
-        for w in rep.get('warnings') or []:
-            ws.cell(r0, 1, f'Warning: {w}').font = Font(bold=True, color='B42318'); r0 += 1
-        cols = rep['columns']
-        hr = r0 + 1
-        for j, c in enumerate(cols, 1):
-            cell = ws.cell(hr, j, c['label']); cell.font = bold; cell.fill = head_fill; cell.border = Border(bottom=thin)
-            if c['kind'] in ('money', 'qty'): cell.alignment = Alignment(horizontal='right')
-        rr = hr
-        for r in rep['rows']:
-            if r.get('hidden'): continue
-            rr += 1
-            if r['kind'] in ('heading', 'note'):
-                ws.cell(rr, 1, r['label']).font = Font(bold=r['kind'] == 'heading', italic=r['kind'] == 'note'); continue
-            for j, c in enumerate(cols, 1):
-                if c['key'] == 'label': v = r['label']
-                else:
-                    raw = r['cells'].get(c['key'])
-                    v = float(_dec(raw)) if c['kind'] in ('money', 'qty') and _dec(raw) is not None else (None if raw is None else raw)
-                cell = ws.cell(rr, j, v)
-                if c['kind'] == 'money': cell.number_format = '#,##0.00;(#,##0.00)'
-                if c['kind'] == 'qty': cell.number_format = '#,##0.####'
-                if r['kind'] in ('total', 'grand'): cell.font = bold; cell.border = Border(top=thin, bottom=Side(style='double') if r['kind'] == 'grand' else None)
-                if c['key'] in (r.get('edited') or {}):
-                    cell.fill = yellow
-                    cell.comment = Comment(f'Ledger figure: {_money(r["edited"][c["key"]])}. Changed in the audit pack; see Schedule of edits.', 'MSB Ledger')
-                if c['key'] == 'label' and r.get('label_original'):
-                    cell.fill = yellow; cell.comment = Comment(f'Ledger wording: {r["label_original"]}', 'MSB Ledger')
-        if rep.get('note'):
-            ws.cell(rr + 2, 1, 'Note').font = bold; ws.cell(rr + 3, 1, rep['note'])
-        for j, c in enumerate(cols, 1):
-            ws.column_dimensions[get_column_letter(j)].width = 16 if c['kind'] in ('money', 'qty') else 14 if c['kind'] == 'date' else 48
-        ws.freeze_panes = ws.cell(hr + 1, 1)
+        _sheet(wb.create_sheet(name), co['name'], rep)
     buf = io.BytesIO(); wb.save(buf)
     return buf.getvalue()

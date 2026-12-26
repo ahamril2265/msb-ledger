@@ -5,7 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import {
   IconLayoutDashboard, IconFileInvoice, IconShoppingCart, IconTruckDelivery, IconReceipt, IconCash, IconArrowBackUp,
   IconUsers, IconBuildingStore, IconPackage, IconPackageImport, IconAdjustments, IconBook, IconBuildingBank, IconChartBar,
-  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate, IconScale, IconShieldLock,
+  IconSettings, IconInbox, IconFileText, IconTransfer, IconNotebook, IconLogout, IconTruck, IconCreditCard, IconKey, IconUsersGroup, IconFileCertificate, IconScale, IconShieldLock, IconMapPin,
 } from '@tabler/icons-react'
 import { useApp } from '../app-context'
 import { api } from '../api'
@@ -47,6 +47,8 @@ export default function Layout({ children }: { children: ReactNode }) {
       { label: 'Purchase orders', to: '/docs/PO', icon: IconTruck, perm: 'purchases' },
       { label: 'Goods received', to: '/docs/GR', icon: IconPackageImport, perm: 'purchases' },
       { label: 'Stock adjustments', to: '/docs/AJ', icon: IconAdjustments, perm: 'stock' },
+      { label: 'Stock transfers', to: '/docs/ST', icon: IconTransfer, perm: 'stock' },
+      { label: 'Stock locations', to: '/locations', icon: IconMapPin, perm: 'stock' },
       { label: 'Suppliers', to: '/suppliers', icon: IconBuildingStore, perm: 'purchases' },
     ] },
     { title: 'Accounting', items: [
@@ -57,7 +59,7 @@ export default function Layout({ children }: { children: ReactNode }) {
       { label: 'Chart of accounts', to: '/accounts', icon: IconBook, perm: 'accounting' }, { label: 'Beginning balances', to: '/opening-balances', icon: IconScale, perm: 'accounting' },
       { label: 'Bank reconciliation', to: '/bank', icon: IconBuildingBank, perm: 'accounting' },
     ] },
-    { title: 'Reports', items: [{ label: 'Reports', to: '/reports', icon: IconChartBar, perm: 'reports_sales' },
+    { title: 'Reports', items: [{ label: 'Reports', to: '/reports', icon: IconChartBar, perm: can('reports_sales') ? 'reports_sales' : 'reports_stock' },
       ...(['admin', 'bookkeeper'].includes(me!.user.role) ? [{ label: 'Audit pack', to: '/audit', icon: IconFileCertificate, perm: 'accounting' }] : [])] },
     { title: '', items: [{ label: 'Settings & backup', to: '/settings', icon: IconSettings, perm: 'accounting' },
       ...(me!.user.role === 'admin' ? [{ label: 'Users & logins', to: '/users', icon: IconUsersGroup, perm: 'accounting' }] : [])] },

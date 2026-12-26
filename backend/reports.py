@@ -2,7 +2,7 @@
 In the combined view, sales between the group companies are eliminated."""
 import datetime
 from decimal import Decimal
-from db import one, all_, D, r2
+from db import one, all_, D, r2, Rule
 
 SALES_DOCS = ('IV', 'CS', 'DN')
 
@@ -181,6 +181,58 @@ def stock_value(cur, scope, **_):
     ledger = one(cur, """SELECT coalesce(sum(g.debit-g.credit),0) s FROM gl_entry g JOIN account a ON a.id=g.account_id
                          WHERE g.company_id = ANY(%s) AND a.special='STOCK'""", scope)['s']
     return {'rows': rows, 'total': r2(sum((D(r['value']) for r in rows), Decimal(0))), 'ledger': r2(ledger)}
+
+
+def stock_by_location(cur, scope, as_at=None, location_id=None, category=None, **_):
+    """How much of every item is at each place at the end of a day. There is one average cost per item for the whole company,
+    so a place's value is its quantity at that average; the places of an item always add up to the item's value to the cent."""
+    as_at = as_at or datetime.date.today()
+    raw = all_(cur, """SELECT i.company_id, co.code company, i.id, i.code, i.description, i.base_uom, coalesce(nullif(trim(i.item_group),''),'(none)') category,
+                      m.location_id, sum(m.qty) qty, sum(m.value) value, (array_agg(m.avg_cost_after ORDER BY m.id DESC))[1] avg_cost, max(m.id) last
+                      FROM stock_move m JOIN item i ON i.id=m.item_id JOIN company co ON co.id=i.company_id
+                      WHERE m.company_id = ANY(%s) AND m.move_date <= %s GROUP BY i.id, co.code, m.location_id ORDER BY i.company_id, i.code, i.id""", scope, as_at)
+    places = all_(cur, """SELECT l.id, l.name, l.active, l.company_id, co.code company FROM stock_location l JOIN company co ON co.id=l.company_id
+                         WHERE l.company_id = ANY(%s) ORDER BY l.company_id, l.is_default DESC, upper(l.name)""", scope)
+    if location_id and location_id not in {p['id'] for p in places}: raise Rule('That stock location belongs to another company.')
+    items = {}
+    for r in raw: items.setdefault(r['id'], []).append(r)
+    rows, total = [], Decimal(0)
+    for iid, parts in items.items():
+        qty, value = sum(D(p['qty']) for p in parts), r2(sum(D(p['value']) for p in parts))
+        total += value
+        unit = value / qty if qty > 0 else D(max(parts, key=lambda p: p['last'])['avg_cost'])
+        at = {p['location_id']: {'qty': D(p['qty']), 'value': r2(D(p['qty']) * unit)} for p in parts if D(p['qty'])}
+        if at:                                                      # the odd cent goes where most of the goods are
+            big = max(at.values(), key=lambda x: abs(x['qty'])); big['value'] += value - sum(x['value'] for x in at.values())
+        elif not value: continue
+        rows.append({**{k: parts[0][k] for k in ('id', 'code', 'description', 'base_uom', 'category', 'company', 'company_id')}, 'at': at, 'qty': qty, 'value': value})
+    ledger = one(cur, """SELECT coalesce(sum(g.debit-g.credit),0) s FROM gl_entry g JOIN account a ON a.id=g.account_id
+                         WHERE g.company_id = ANY(%s) AND a.special='STOCK' AND g.entry_date <= %s""", scope, as_at)['s']
+    categories = sorted({r['category'] for r in rows}, key=str.upper)
+    if category: rows = [r for r in rows if r['category'].upper() == category.strip().upper()]
+    if location_id:
+        rows = [{**r, 'qty': r['at'][location_id]['qty'], 'value': r['at'][location_id]['value']} for r in rows if location_id in r['at']]
+    sums = {}
+    for r in rows:
+        for k, x in r['at'].items(): sums[k] = sums.get(k, Decimal(0)) + x['value']
+    shown = [{**p, 'value': r2(sums.get(p['id'], 0))} for p in places if (p['id'] == location_id if location_id else p['active'] or p['id'] in sums)]
+    return {'as_at': as_at, 'locations': shown, 'categories': categories, 'rows': rows, 'total': r2(sum((r['value'] for r in rows), Decimal(0))),
+            'location_id': location_id, 'category': category, 'all_stock': r2(total), 'ledger': r2(ledger)}     # all_stock: whatever was chosen, to compare with the ledger
+
+
+def stock_by_location_sheet(d):
+    """The same report as rows and columns for packfiles.report_xlsx."""
+    many = len({r['company'] for r in d['rows']}) > 1
+    cols = [{'key': 'label', 'label': 'Item', 'kind': 'text'}, {'key': 'category', 'label': 'Category', 'kind': 'date'}, {'key': 'unit', 'label': 'Unit', 'kind': 'date'}] + \
+           [{'key': f'l{p["id"]}', 'label': (f'{p["company"]}: ' if many else '') + p['name'], 'kind': 'qty'} for p in d['locations']] + \
+           ([] if d['location_id'] else [{'key': 'qty', 'label': 'Total quantity', 'kind': 'qty'}]) + [{'key': 'value', 'label': 'Value', 'kind': 'money'}]
+    rows = [{'kind': 'line', 'label': (f'{r["company"]}: ' if many else '') + f'{r["code"]}  {r["description"]}',
+             'cells': {'category': r['category'], 'unit': r['base_uom'], 'qty': r['qty'], 'value': r['value'], **{f'l{k}': x['qty'] for k, x in r['at'].items()}}} for r in d['rows']]
+    rows.append({'kind': 'grand', 'label': 'Value at each location', 'cells': {**{f'l{p["id"]}': p['value'] for p in d['locations']}, 'value': d['total']}, 'money': True})
+    agree = d['all_stock'] == d['ledger']
+    what = ', '.join(x for x in (f'as at {d["as_at"]:%d %B %Y}', d['category'] and f'category {d["category"]}', d['location_id'] and d['locations'][0]['name'] + ' only') if x)
+    return {'title': 'Stock by location', 'subtitle': what, 'columns': cols, 'rows': rows,
+            'note': f'All stock on this date is worth {d["all_stock"]:,.2f}; the stock account in the ledger is {d["ledger"]:,.2f}' + (' (they agree).' if agree else ' (they differ).')}
 
 
 def low_stock(cur, scope, **_):

@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { ActionIcon, Alert, Button, Checkbox, Group, Modal, NumberInput, SegmentedControl, SimpleGrid, Table, Text, TextInput, Textarea } from '@mantine/core'
+import { ActionIcon, Alert, Button, Checkbox, Group, Modal, NumberInput, SegmentedControl, Select, SimpleGrid, Table, Text, TextInput, Textarea } from '@mantine/core'
 import { IconMinus, IconPlus } from '@tabler/icons-react'
 import NumPad from './NumPad'
 import { useTouchMode } from './touch'
@@ -11,13 +11,16 @@ const r2 = (n: number) => Math.round(n * 100) / 100
 const DENOMS = [100, 50, 25, 20, 10, 5, 1, 0.5, 0.2, 0.1, 0.05, 0.01]
 
 /** Opening Balance: the float counted into the drawer when the counter opens (SQL-POS "Open Counter"). */
-export function OpenCounter({ opened, defaultFloat, onClose, onOpened }: { opened: boolean; defaultFloat: number; onClose: () => void; onOpened: (s: any) => void }) {
+export function OpenCounter({ opened, defaultFloat, places, onClose, onOpened }: { opened: boolean; places: { id: number; name: string }[]; defaultFloat: number; onClose: () => void; onOpened: (s: any) => void }) {
   const [float, setFloat] = useState<number>(defaultFloat); const [save, setSave] = useState(false); const [busy, setBusy] = useState(false)
   const [touch] = useTouchMode(); const [typed, setTyped] = useState('')
+  // which stock this counter sells from: what this till used last time, otherwise the usual place (the server lists it first)
+  const [place, setPlace] = useState<number | null>(null)
+  const last = Number(localStorage.getItem('msb.pos.location')); const from = place ?? (places.find(p => p.id === last) || places[0])?.id
   const now = new Date()
   const open = async () => {
     setBusy(true)
-    try { const r = await api('/pos/shift/open', { body: { opening_float: float, save_default: save } }); ok(`Counter opened (${r.shift.shift_no})`); onOpened(r.shift) } finally { setBusy(false) }
+    try { const r = await api('/pos/shift/open', { body: { opening_float: float, save_default: save, location_id: from } }); if (from) localStorage.setItem('msb.pos.location', String(from)); ok(`Counter opened (${r.shift.shift_no})`); onOpened(r.shift) } finally { setBusy(false) }
   }
   return (
     <Modal opened={opened} onClose={onClose} centered size="sm" title={<Text fw={700}>Opening balance</Text>}>
@@ -28,6 +31,7 @@ export function OpenCounter({ opened, defaultFloat, onClose, onOpened }: { opene
         styles={{ input: { textAlign: 'right', fontWeight: 700 } }} data-autofocus />}
       <SimpleGrid cols={4} spacing={6} mt="sm">{[0, 50, 100, 200].map(n => <Button key={n} h={touch ? 52 : undefined} variant={float === n && !typed ? 'filled' : 'light'} onClick={() => { setFloat(n); setTyped('') }}>{n}</Button>)}</SimpleGrid>
       {touch && <div style={{ marginTop: 8 }}><NumPad size={52} value={typed} onChange={v => { setTyped(v); setFloat(Number(v) || 0) }} /></div>}
+      {places.length > 1 && <Select mt="md" size={touch ? 'lg' : 'sm'} label="Sell stock from" allowDeselect={false} data={places.map(p => ({ value: String(p.id), label: p.name }))} value={String(from)} onChange={v => setPlace(Number(v))} />}
       <Checkbox mt="md" label="Save as default value" checked={save} onChange={e => setSave(e.currentTarget.checked)} />
       <Group grow mt="lg"><Button variant="default" h={touch ? 56 : undefined} onClick={onClose}>Cancel</Button><Button color="teal" size="md" h={touch ? 56 : undefined} loading={busy} onClick={open}>Open counter</Button></Group>
     </Modal>
@@ -128,7 +132,7 @@ export function ZReport({ z }: { z: any }) {
     <div className="receipt-print">
       <Text ta="center" fw={800}>{z.company}</Text>
       <Text ta="center" fw={700}>COUNTER CLOSING REPORT</Text>
-      <Text ta="center" size="xs">{z.shift_no} · Counter {z.counter} · {z.cashier}</Text>
+      <Text ta="center" size="xs">{z.shift_no} · Counter {z.counter} · {z.cashier}{z.location && z.location !== 'Main' ? ` · ${z.location}` : ''}</Text>
       <Text ta="center" size="xs">{new Date(z.opened_at).toLocaleString('en-GB')} – {new Date(z.closed_at).toLocaleString('en-GB')}</Text>
       <div className="receipt-rule" />
       {row('Bills', String(z.sales))}

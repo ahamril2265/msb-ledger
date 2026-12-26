@@ -1,9 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
-import { Alert, Badge, Button, Grid, Group, NavLink, Paper, Table, Text, Title } from '@mantine/core'
+import { Alert, Badge, Button, Grid, Group, NavLink, Paper, Select, Table, Text, Title } from '@mantine/core'
 import { DateInput } from '@mantine/dates'
-import { IconPrinter } from '@tabler/icons-react'
-import { api } from '../api'
+import { IconFileSpreadsheet, IconPrinter } from '@tabler/icons-react'
+import { notifications } from '@mantine/notifications'
+import { api, download } from '../api'
 import { useApp, fmtDate, qty, DOC_NAMES } from '../app-context'
 import { CustomerSelect, SupplierSelect } from '../components/Pickers'
 
@@ -16,6 +17,7 @@ const REPORTS: { key: string; label: string; perm: string; dates?: string; q?: s
   { key: 'sales-by-item', label: 'Sales & profit by item', perm: 'reports_sales', dates: 'range' },
   { key: 'sales-by-customer', label: 'Sales by customer', perm: 'reports_sales', dates: 'range' },
   { key: 'stock-value', label: 'Stock value', perm: 'reports_stock' },
+  { key: 'stock-by-location', label: 'Stock by location', perm: 'reports_stock', dates: 'asat' },
   { key: 'customer-statement', label: 'Customer statement', perm: 'receipts', dates: 'range', party: 'customer' },
   { key: 'pos-shifts', label: 'POS shifts & cash counts', perm: 'accounting' },
   { key: 'supplier-statement', label: 'Supplier statement', perm: 'accounting', dates: 'range', party: 'supplier' },
@@ -33,6 +35,8 @@ export default function Reports() {
   const rep = list.find(r => r.key === name) || list[0]
   const [partyId, setPartyId] = useState<number | null>(Number(new URLSearchParams(window.location.search).get('party')) || null)
   const [from, setFrom] = useState(yearStart(company?.fiscal_year_start)); const [to, setTo] = useState(iso(new Date())); const [loaded, setLoaded] = useState<{ k: string; d: any } | null>(null)
+  const [place, setPlace] = useState(''); const [cat, setCat] = useState(''); const [busy, setBusy] = useState(false)      // stock by location
+  useEffect(() => { setPlace(''); setCat('') }, [companyId])
   const lastKey = useRef('')
   const data = loaded && loaded.k === rep?.key ? loaded.d : null      // never draw one report with another one's figures
   useEffect(() => {
@@ -41,13 +45,18 @@ export default function Reports() {
     if (rep.dates === 'range') { p.set('date_from', from); p.set('date_to', to) }
     if (rep.dates === 'asat') p.set('as_at', to)
     if (companyId === 'ALL') p.set('company', 'ALL')
+    if (rep.key === 'stock-by-location') { if (place) p.set('location_id', place); if (cat) p.set('category', cat) }
     if (rep.party) { if (!partyId || companyId === 'ALL') return; p.set('party_id', String(partyId)) }
     const key = `${rep.api || rep.key}?${p}`
     if (key !== lastKey.current) { setLoaded(null); lastKey.current = key }      // a background refresh reloads in place
     api(`/reports/${key}`, { quiet: true }).then(d => { if (lastKey.current === key) setLoaded({ k: rep.key, d }) }).catch(() => {})
-  }, [rep?.key, from, to, companyId, partyId, tick])
+  }, [rep?.key, from, to, companyId, partyId, place, cat, tick])
   if (!rep) return <Alert>No reports available for your role.</Alert>
   const all = companyId === 'ALL'
+  const excel = async () => {
+    setBusy(true)
+    try { await download('/reports/' + lastKey.current.replace('?', '/xlsx?'), 'Stock by location.xlsx') } catch (e: any) { notifications.show({ color: 'red', message: e.message }) } finally { setBusy(false) }
+  }
   return (
     <Grid>
       <Grid.Col span={{ base: 12, md: 3 }} className="no-print">
@@ -55,19 +64,52 @@ export default function Reports() {
       </Grid.Col>
       <Grid.Col span={{ base: 12, md: 9 }}>
         <Group justify="space-between" mb="md" align="flex-end">
-          <div><Title order={2}>{rep.label}</Title><Text c="dimmed">{all ? 'Rockwin + Mustawa combined' : company?.name}</Text></div>
+          <div><Title order={2}>{rep.label}</Title><Text c="dimmed">{all ? 'All companies combined' : company?.name}</Text></div>
           <Group className="no-print" align="flex-end">
             {rep.party === 'customer' && <CustomerSelect label="Customer" w={300} value={partyId} onChange={id => setPartyId(id)} />}
             {rep.party === 'supplier' && <SupplierSelect label="Supplier" w={300} value={partyId} onChange={id => setPartyId(id)} />}
             {rep.dates === 'range' && <DateInput label="From" valueFormat="DD MMM YYYY" value={new Date(from)} onChange={d => setFrom(iso(d) || yearStart(company?.fiscal_year_start))} w={150} />}
             {rep.dates && <DateInput label={rep.dates === 'range' ? 'To' : 'As at'} valueFormat="DD MMM YYYY" value={new Date(to)} onChange={d => setTo(iso(d) || iso(new Date()))} w={150} />}
+            {rep.key === 'stock-by-location' && <Button variant="default" loading={busy} disabled={!data} leftSection={<IconFileSpreadsheet size={16} />} onClick={excel}>Excel</Button>}
             <Button variant="default" leftSection={<IconPrinter size={16} />} onClick={() => window.print()}>Print</Button>
           </Group>
         </Group>
+        {rep.key === 'stock-by-location' && <Group mb="md" className="no-print"><StockChoices company={companyId} data={data} place={place} setPlace={setPlace} cat={cat} setCat={setCat} /></Group>}
         <Paper withBorder radius="md" p="md">{rep.party && companyId === 'ALL' ? <Alert>Choose one company at the top for a statement.</Alert> : rep.party && !partyId ? <Text c="dimmed">Choose a {rep.party} above.</Text> : data ? <Body k={rep.key} d={data} money={money} all={all} /> : <Text c="dimmed">Loading…</Text>}</Paper>
       </Grid.Col>
     </Grid>
   )
+}
+
+/** Which place and category to show. The choices stay in the lists while a new selection loads. */
+function StockChoices({ company, data, place, setPlace, cat, setCat }: any) {
+  const [known, setKnown] = useState<{ c: string; l: any[]; k: string[] }>({ c: '', l: [], k: [] })
+  useEffect(() => { if (data && !place) setKnown({ c: company, l: data.locations, k: data.categories }) }, [data])
+  const l = known.c === company ? known.l : [], k = known.c === company ? known.k : []
+  return <>
+    <Select label="Location" w={220} clearable searchable placeholder="All locations" value={place || null} onChange={v => setPlace(v || '')} data={l.map((x: any) => ({ value: String(x.id), label: company === 'ALL' ? `${x.company} · ${x.name}` : x.name }))} />
+    <Select label="Category" w={220} clearable searchable placeholder="All categories" value={cat || null} onChange={v => setCat(v || '')} data={k} />
+  </>
+}
+
+function StockByLocation({ d, money, all }: any) {
+  const nav = useNavigate(); const one = !!d.location_id; const agree = Number(d.all_stock) === Number(d.ledger)
+  return (
+    <>
+      <Text size="sm" c="dimmed" mb="xs">As at {fmtDate(d.as_at)}{one ? ` · ${d.locations[0]?.name} only` : ''}{d.category ? ` · ${d.category}` : ''}</Text>
+      <Table.ScrollContainer minWidth={320 + d.locations.length * 90}><Table verticalSpacing={3} fz="sm" highlightOnHover>
+        <Table.Thead><Table.Tr>{all && <Table.Th>Co.</Table.Th>}<Table.Th>Item</Table.Th>{d.locations.map((l: any) => <Table.Th key={l.id} className="num">{all ? `${l.company} · ` : ''}{l.name}{!l.active && ' (off)'}</Table.Th>)}
+          {!one && <Table.Th className="num">Total</Table.Th>}<Table.Th>Unit</Table.Th><Table.Th className="num">Value</Table.Th></Table.Tr></Table.Thead>
+        <Table.Tbody>{d.rows.map((r: any) => <Table.Tr key={r.id} className={all ? '' : 'clickable'} onClick={() => !all && nav('/items/' + r.id)}>{all && <Table.Td>{r.company}</Table.Td>}
+          <Table.Td><Text size="sm" fw={600}>{r.code}</Text><Text size="xs" c="dimmed">{r.description}</Text></Table.Td>
+          {d.locations.map((l: any) => { const x = r.at[l.id]; return <Table.Td key={l.id} className="num" c={x && Number(x.qty) < 0 ? 'red' : undefined}>{x ? qty(x.qty) : ''}</Table.Td> })}
+          {!one && <Table.Td className="num" fw={700}>{qty(r.qty)}</Table.Td>}<Table.Td c="dimmed">{r.base_uom}</Table.Td><Table.Td className="num">{money(r.value, { symbol: false })}</Table.Td></Table.Tr>)}
+          {!d.rows.length && <Table.Tr><Table.Td colSpan={20}><Text c="dimmed" ta="center" py="lg">No stock here on this date.</Text></Table.Td></Table.Tr>}</Table.Tbody>
+        <Table.Tfoot><Table.Tr>{all && <Table.Td />}<Table.Td fw={700}>Value at each location</Table.Td>{d.locations.map((l: any) => <Table.Td key={l.id} className="num" fw={700}>{money(l.value, { symbol: false })}</Table.Td>)}
+          {!one && <Table.Td />}<Table.Td /><Table.Td className="num" fw={700}>{money(d.total)}</Table.Td></Table.Tr></Table.Tfoot>
+      </Table></Table.ScrollContainer>
+      <Alert mt="md" color={agree ? 'teal' : 'orange'} variant="light">All stock on this date is worth {money(d.all_stock)}. Stock account in the ledger: {money(d.ledger)}{agree ? ', the same.' : '.'}</Alert>
+    </>)
 }
 
 function Section({ title, rows, total, money, sign = 1, all }: any) {
@@ -151,19 +193,21 @@ function Body({ k, d, money, all }: { k: string; d: any; money: any; all: boolea
         <Table.Tfoot><Table.Tr><Table.Td colSpan={6} fw={700}>Closing balance</Table.Td><Table.Td className="num" fw={800}>{money(d.closing, { symbol: false })}</Table.Td><Table.Td /></Table.Tr></Table.Tfoot>
       </Table>
     </>)
+  const paid = (s: any, kind: string) => Object.values(s.by_paytype as Record<string, any>).filter(p => p.kind === kind).reduce((t, p) => t + Number(p.total), 0)
   if (k === 'pos-shifts') return (
-    <Table verticalSpacing={4} fz="sm">
+    <Table.ScrollContainer minWidth={960}><Table verticalSpacing={4} fz="sm">
       <Table.Thead><Table.Tr><Table.Th>Shift</Table.Th><Table.Th>Cashier</Table.Th><Table.Th>Opened</Table.Th><Table.Th>Closed</Table.Th><Table.Th className="num">Sales</Table.Th>
-        <Table.Th className="num">Cash</Table.Th><Table.Th className="num">Card</Table.Th><Table.Th className="num">E-wallet</Table.Th><Table.Th className="num">Expected cash</Table.Th><Table.Th className="num">Counted</Table.Th><Table.Th className="num">Over / short</Table.Th></Table.Tr></Table.Thead>
+        <Table.Th className="num">Cash</Table.Th><Table.Th className="num">Card</Table.Th><Table.Th className="num">Online</Table.Th><Table.Th className="num">Expected cash</Table.Th><Table.Th className="num">Counted</Table.Th><Table.Th className="num">Over / short</Table.Th></Table.Tr></Table.Thead>
       <Table.Tbody>{d.map((s: any) => <Table.Tr key={s.id}>
-        <Table.Td fw={600}>{s.shift_no}</Table.Td><Table.Td>{s.cashier}</Table.Td><Table.Td>{new Date(s.opened_at).toLocaleString('en-GB')}</Table.Td>
-        <Table.Td>{s.closed_at ? new Date(s.closed_at).toLocaleString('en-GB') : <Badge color="teal" variant="light">open</Badge>}</Table.Td>
-        <Table.Td className="num">{s.sales}</Table.Td><Table.Td className="num">{money(s.by_method.cash.total, { symbol: false })}</Table.Td>
-        <Table.Td className="num">{money(s.by_method.card.total, { symbol: false })}</Table.Td><Table.Td className="num">{money(s.by_method.ewallet.total, { symbol: false })}</Table.Td>
+        <Table.Td fw={600}>{s.shift_no}{s.location && <Text size="xs" c="dimmed">{s.location}</Text>}</Table.Td><Table.Td>{s.cashier}</Table.Td><Table.Td>{new Date(s.opened_at).toLocaleString('en-GB')}</Table.Td>
+        <Table.Td>{s.closed_at ? new Date(s.closed_at).toLocaleString('en-GB') : <Badge color="teal" variant="light" miw={56}>open</Badge>}</Table.Td>
+        <Table.Td className="num">{s.sales}</Table.Td><Table.Td className="num">{money(paid(s, 'cash'), { symbol: false })}</Table.Td>
+        <Table.Td className="num">{money(paid(s, 'card'), { symbol: false })}</Table.Td><Table.Td className="num">{money(paid(s, 'online'), { symbol: false })}</Table.Td>
         <Table.Td className="num">{money(s.expected_cash, { symbol: false })}</Table.Td><Table.Td className="num">{s.closed_at ? money(s.counted_cash, { symbol: false }) : ''}</Table.Td>
         <Table.Td className="num">{s.closed_at ? <Text span size="sm" fw={600} c={Number(s.difference) === 0 ? 'teal' : 'red'}>{Number(s.difference) === 0 ? 'balanced' : money(s.difference, { symbol: false, sign: true })}</Text> : ''}
           {s.note && <Text size="xs" c="dimmed">{s.note}</Text>}</Table.Td></Table.Tr>)}</Table.Tbody>
-    </Table>)
+    </Table></Table.ScrollContainer>)
+  if (k === 'stock-by-location') return <StockByLocation d={d} money={money} all={all} />
   if (k === 'stock-value') return (
     <>
       <Table verticalSpacing={3} fz="sm"><Table.Thead><Table.Tr>{all && <Table.Th>Co.</Table.Th>}<Table.Th>Item group</Table.Th><Table.Th className="num">Items</Table.Th><Table.Th className="num">Value</Table.Th></Table.Tr></Table.Thead>

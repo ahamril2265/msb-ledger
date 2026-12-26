@@ -13,6 +13,7 @@ import ThemeToggle from '../components/ThemeToggle'
 import { TwoStepModal } from '../components/TwoStep'
 import { OpenCounter, CashMove, CloseCounter, ZReport } from '../components/PosShift'
 import NumPad from '../components/NumPad'
+import { stockAt } from '../components/Locations'
 import { useTouchMode } from '../components/touch'
 
 interface Line { key: number; item: any; uom: string; rate: number; price: number; listPrice: number; qty: number; discount: number }
@@ -32,7 +33,11 @@ export default function Pos() {
 
   const [view, setView] = useState<'menu' | 'till'>('menu')
   const [shift, setShift] = useState<any>(undefined); const [defaultFloat, setDefaultFloat] = useState(100)
-  const [items, setItems] = useState<any[]>([]); const [paytypes, setPaytypes] = useState<any[]>([])
+  const [allItems, setItems] = useState<any[]>([]); const [places, setPlaces] = useState<any[]>([])
+  // with several stock locations the till shows what is at its own place, not the company's total
+  const at = (it: any) => places.length > 1 && shift?.location_id ? { ...it, qty_on_hand: stockAt(it, shift.location_id) } : it
+  const items = useMemo(() => allItems.map(at), [allItems, places, shift?.location_id])
+  const [paytypes, setPaytypes] = useState<any[]>([])
   const [lines, setLines] = useState<Line[]>([]); const [sel, setSel] = useState<number | null>(null)
   const [customer, setCustomer] = useState<any>(null)
   const [touchMode, setTouchMode] = useTouchMode()
@@ -55,7 +60,7 @@ export default function Pos() {
   useEffect(() => { const t = setInterval(() => setClock(new Date()), 30000); return () => clearInterval(t) }, [])
   useEffect(() => { localStorage.setItem(HOLD_KEY, JSON.stringify(held)) }, [held])
 
-  const loadShift = () => api('/pos/shift', { quiet: true }).then(r => { setShift(r.shift); setDefaultFloat(Number(r.default_float)) }).catch(() => setShift(null))
+  const loadShift = () => api('/pos/shift', { quiet: true }).then(r => { setShift(r.shift); setDefaultFloat(Number(r.default_float)); setPlaces(r.locations || []) }).catch(() => setShift(null))
   const loadItems = () => api('/items?q=').then(setItems)
   useEffect(() => { if (!ready) return; loadItems(); loadShift(); api('/pos/paytypes').then(setPaytypes) }, [ready])
   useEffect(() => { if (ready && tick) { loadItems(); loadShift() } }, [tick])     // stock and counter totals stay current
@@ -96,7 +101,7 @@ export default function Pos() {
     if (!(n > 0) || n > 9999) { ok(`Quantity ${m?.[1]} is not allowed. Use 1 to 9999.`); focusScan(); return }
     try {
       const r = await api(`/items/barcode/${encodeURIComponent(key)}`, { quiet: true })
-      const it = items.find(i => i.id === r.id) || await api(`/items/${r.id}`)
+      const it = items.find(i => i.id === r.id) || at(await api(`/items/${r.id}`))
       add(it, r.uom, n)
     } catch {
       const hits = items.filter(i => i.code.toLowerCase().includes(key.toLowerCase()) || i.description.toLowerCase().includes(key.toLowerCase()))
@@ -159,7 +164,7 @@ export default function Pos() {
       <Group gap="md" wrap="nowrap">
         <Text fw={800} size="lg">MSB POS</Text>
         <Text size="sm" c="gray.3">{posCompany?.name} · Counter C1</Text>
-        <Badge color={shift ? 'teal' : 'red'} variant="filled">{shift ? `OPEN · ${shift.shift_no}` : "CLOSED"}</Badge>
+        <Badge color={shift ? 'teal' : 'red'} variant="filled">{shift ? `OPEN · ${shift.shift_no}${places.length > 1 && shift.location ? ' · ' + shift.location : ''}` : "CLOSED"}</Badge>
       </Group>
       <Group gap="md" wrap="nowrap">
         <Button size="xs" variant="subtle" color="gray.3" leftSection={touchMode ? <IconKeyboard size={16} /> : <IconHandFinger size={16} />}
@@ -177,7 +182,7 @@ export default function Pos() {
 
   const dialogs = <>
     <TwoStepModal opened={mfaOpen} onClose={() => setMfaOpen(false)} />
-    <OpenCounter opened={opening} defaultFloat={defaultFloat} onClose={() => setOpening(false)} onOpened={s => { setShift(s); setOpening(false); setView('till'); focusScan() }} />
+    <OpenCounter places={places} opened={opening} defaultFloat={defaultFloat} onClose={() => setOpening(false)} onOpened={s => { setShift(s); setOpening(false); setView('till'); focusScan() }} />
     <CashMove kind={cashMove} onClose={() => setCashMove(null)} onDone={setShift} />
     <CloseCounter opened={closing} shift={shift} onClose={() => setClosing(false)} onClosed={zz => { setClosing(false); setZ(zz); setShift(null); setView('menu') }} />
     <Modal opened={!!z} onClose={() => setZ(null)} size="sm" centered withCloseButton={false}>

@@ -6,6 +6,7 @@ import { IconSearch, IconPlus, IconMinus, IconTrash, IconArrowLeft, IconLogout, 
 import { api, ok } from '../api'
 import { useApp, qty as fq } from '../app-context'
 import { CustomerSelect } from '../components/Pickers'
+import { Places } from '../components/Locations'
 import ThemeToggle from '../components/ThemeToggle'
 import { TwoStepModal } from '../components/TwoStep'
 import { useDisclosure } from '@mantine/hooks'
@@ -53,6 +54,7 @@ function StockSearch({ onAdd }: { onAdd?: (it: any) => void }) {
                   <Group gap={6} mt={6}>
                     <Badge color={Number(it.qty_on_hand) <= 0 ? 'red' : low ? 'orange' : 'teal'} variant="light">{fq(it.qty_on_hand)} {it.base_uom} in stock</Badge>
                   </Group>
+                  <Places item={it} />
                   <Text size="xs" c="dimmed" mt={4}>{(it.uoms || []).filter((u: any) => Number(u.price) > 0).map((u: any) => `${u.uom} ${money(u.price)}`).join(' · ') || money(it.sell_price)}</Text>
                 </div>
                 {onAdd && <ActionIcon size="lg" radius="xl" onClick={() => onAdd(it)} aria-label={`Add ${it.code}`}><IconPlus size={18} /></ActionIcon>}

@@ -260,7 +260,7 @@ def odd_input_and_settings():
     rs = {n: c.get('/api/reports/' + n, headers=P).status_code for n in ('one', 'all-', 'D', '-d', '--class--', 'open-items', '-statement', 'datetime')}
     check('only real reports can be asked for by name', set(rs.values()) == {404}, rs)
     rs = {n: c.get(f'/api/reports/{n}?cur=x&scope=1&party_id={cu}', headers=P).status_code for n in main.REPORTS}
-    check('...every real one still works, and stray choices are ignored', len(rs) == 11 and set(rs.values()) == {200}, rs)
+    check('...every real one still works, and stray choices are ignored', len(rs) == 12 and set(rs.values()) == {200}, rs)
     # L4: two owners remove each other at the same moment
     kit.add_login(c, O, 'owner2', 'admin'); kit.enrol('owner2'); bad = []
     for i in range(6):

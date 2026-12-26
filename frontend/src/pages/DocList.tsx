@@ -28,7 +28,7 @@ export default function DocList() {
   }, [type, dq, status, companyId, tick])
   if (companyId === 'ALL') return <Alert>Choose one company at the top to work with documents. The combined view is for the dashboard and reports.</Alert>
   const invDocs = ['IV', 'DN', 'PI'].includes(type), payDocs = ['OR', 'PV', 'CN'].includes(type)
-  const party = ['PO', 'GR', 'PI', 'PV'].includes(type) ? 'Supplier' : ['JE', 'TR', 'AJ'].includes(type) ? 'Description' : 'Customer'
+  const party = ['PO', 'GR', 'PI', 'PV'].includes(type) ? 'Supplier' : type === 'ST' ? 'Moved' : ['JE', 'TR', 'AJ'].includes(type) ? 'Description' : 'Customer'
   const name = DOC_NAMES[type]
   return (
     <>
@@ -42,16 +42,16 @@ export default function DocList() {
           <SegmentedControl value={status} onChange={setStatus} data={[{ label: 'All', value: '' }, { label: 'Draft', value: 'draft' }, { label: 'Posted', value: 'posted' }, { label: 'Cancelled', value: 'cancelled' }]} />
         </Group>
         <Table.ScrollContainer minWidth={invDocs || payDocs ? 900 : 760}><Table highlightOnHover verticalSpacing="xs">
-          <Table.Thead><Table.Tr><Table.Th>Number</Table.Th><Table.Th>Date</Table.Th><Table.Th>{party}</Table.Th><Table.Th>{payDocs ? 'Reference' : 'From'}</Table.Th><Table.Th>Status</Table.Th><Table.Th className="num">Amount</Table.Th>
+          <Table.Thead><Table.Tr><Table.Th>Number</Table.Th><Table.Th>Date</Table.Th><Table.Th>{party}</Table.Th><Table.Th>{payDocs ? 'Reference' : 'From'}</Table.Th><Table.Th>Status</Table.Th>{type !== 'ST' && <Table.Th className="num">Amount</Table.Th>}
             {invDocs && <Table.Th className="num">Outstanding</Table.Th>}{invDocs && <Table.Th>Paid by</Table.Th>}
             {payDocs && <Table.Th>{type === 'CN' ? 'Applied to' : 'For invoice(s)'}</Table.Th>}</Table.Tr></Table.Thead>
           <Table.Tbody>
             {rows.map(d => (
               <Table.Tr key={d.id} className="clickable" onClick={() => nav('/doc/' + d.id)}>
                 <Table.Td fw={600} style={{ whiteSpace: 'nowrap' }}>{d.doc_no}</Table.Td><Table.Td style={{ whiteSpace: 'nowrap' }}>{fmtDate(d.doc_date)}</Table.Td>
-                <Table.Td>{d.party || <Text span c="dimmed">{d.description || (type === 'CS' ? 'Walk-in customer' : '')}</Text>}</Table.Td>
+                <Table.Td>{type === 'ST' ? <>{d.location_name} → {d.to_location_name}{d.description && <Text size="xs" c="dimmed">{d.description}</Text>}</> : d.party || <Text span c="dimmed">{d.description || (type === 'CS' ? 'Walk-in customer' : '')}</Text>}</Table.Td>
                 <Table.Td c="dimmed">{payDocs ? (d.reference || '') : (d.source_no || d.reference || '')}</Table.Td><Table.Td>{statusBadge(d)}</Table.Td>
-                <Table.Td className="num">{money(d.total)}</Table.Td>
+                {type !== 'ST' && <Table.Td className="num">{money(d.total)}</Table.Td>}
                 {invDocs && <Table.Td className="num">{d.status === 'posted' ? money(d.outstanding) : ''}</Table.Td>}
                 {invDocs && <Table.Td><Text size="xs">{(d.paid_by || []).map((p: any) => `${p.doc_no} (${money(p.amount, { symbol: false })})`).join(', ')}</Text></Table.Td>}
                 {payDocs && <Table.Td><Text size="xs">{(d.pays || []).map((p: any) => `${p.doc_no} (${money(p.amount, { symbol: false })})`).join(', ')}</Text>

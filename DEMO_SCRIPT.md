@@ -1,4 +1,4 @@
-# MSB Ledger: demo script for the judges (about 15 minutes)
+# MSB Ledger: demo script for the judges (about 16 minutes)
 
 **Site:** https://msb-ledger.vercel.app. It works on a laptop, a tablet (the till has a touch mode) and a phone (the field-sales page).
 
@@ -62,17 +62,19 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
   - code `T1013`, *Test Bag 10x13*, category **CARRY BAG** from the dropdown, base unit `PKT`, price **0.50**, barcode `299990000011`, reorder at 500;
   - *Add pack size*: `BAG` = **100** PKT at **45.00**.
 
-## 3. Buying stock (1.5 min)
+## 3. Buying stock and placing it (2.5 min)
 
 1. **Purchase orders → New:** supplier S001, item T1013, unit **BAG**, quantity **20**, price **30.00**. Total 600.00. *Save & confirm*.
 2. **Make goods received → Save & post.** The ledger shows Stock 600 debit and Goods Received Not Invoiced 600 credit.
 3. **Make purchase invoice → Save & post.** Goods Received Not Invoiced is cleared and the supplier is owed 600.
 4. **Pay supplier:** the payment window is already filled in (600.00 from the bank, "Payment for PI-00001"). *Record payment*. The invoice shows **PAID**.
 5. **Items & stock → T1013:** **2,000 PKT** at an average cost of **0.30**, with a stock card showing every movement.
+6. **Stock locations → New location:** `Shop`. In its **⋯** menu choose *Use it for the till*.
+7. **Move stock:** from Main to Shop, item T1013, unit **BAG**, quantity **5**. *Save & post*. The item now shows Main **1,500** and Shop **500**, still 2,000 in all at 0.30: moving goods changes no cost or profit. (Then try to move another 16 BAG: it's refused, because Main has only 1,500 PKT, or 15 BAG, left.)
 
 ## 4. Field sales on a phone, then approval (2 min)
 
-1. In the second window (phone-sized), open `/sales`, sign in as `ali` and choose a password when asked. *Check stock* shows 2,000 PKT and the selling prices, **but no cost**.
+1. In the second window (phone-sized), open `/sales`, sign in as `ali` and choose a password when asked. *Check stock* shows 2,000 PKT, how many are at each location, and the selling prices, **but no cost**.
 2. *New order:* type `C001` and it shows how much the customer already owes. Add T1013, switch to **BAG**, quantity **3**. Total 135.00. *Submit for approval*.
 3. Back in `/admin` as owner, the dashboard says **"1 order from field sales waiting for approval"** → *Review now*. Open REQ-00001 and change the quantity to **4**. The original request ("Salesperson asked: 3") stays visible. Add a note, then **Approve & create sales order**. It becomes SO-00001.
 4. On the phone, *My orders* shows it as **Approved**, with the owner's change highlighted.
@@ -90,7 +92,7 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 Open `/pos`, sign in as `till1` and choose a password when asked. The till sells for the company you set up.
 
 1. **Touch mode.** On a tablet it switches on by itself; on a laptop tap **Touch mode** in the top bar.
-2. **Open the counter:** tap **1 5 0** on the number pad for a B$ 150 float. No on-screen keyboard appears.
+2. **Open the counter:** tap **1 5 0** on the number pad for a B$ 150 float. No on-screen keyboard appears. *Sell stock from* already says **Shop**, so the till only reduces the shop's stock.
 3. **Ringing up:** product tiles fill the screen, filtered by category. Tap *Test Bag 10x13* **twice**. In the bill on the right, use the big **−/+** buttons, or select a line and tap **QTY** to type a quantity on the pad.
 4. **Barcode scanner:** without tapping the search box, scan `299990000011` (a USB or Bluetooth scanner types it). The item is added, and no on-screen keyboard pops up.
 5. **PAY:** choose Cash, tap the amount handed over on the pad (or a quick note button), and the change shows. *Complete bill* prints a till-sized receipt.
@@ -112,8 +114,10 @@ The figures follow from the steps above. If the till sold **N packets** of T1013
 | Profit | 60 + 0.20 × N | **62.60** |
 | Balance sheet | Cash 0.50 × N + Bank 49,580 + Stock 0.30 × (1,600 − N) = 50,000 + profit | 6.50 + 49,580 + 476.10 = **50,062.60** |
 | Stock value | 0.30 × (1,600 − N), *"matches the stock account exactly"* | **476.10** |
+| Stock by location: Main | 1,500 − 400 delivered = 1,100 PKT × 0.30 | **330.00** |
+| Stock by location: Shop | 500 − N = 487 PKT × 0.30 | **146.10** |
 
-The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's opening float is drawer cash, not a bookkeeping entry, so it doesn't appear here.
+The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's opening float is drawer cash, not a bookkeeping entry, so it doesn't appear here. In *Stock by location*, pick one location or a past date, and click **Excel** to download it.
 
 ## 8. Running it as a real business (1.5 min)
 
@@ -153,7 +157,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
   - passwords are bcrypt-hashed; sessions live in the database behind cookies that scripts can't read;
   - every page has browser protection headers;
   - all database queries are parameterised;
-  - over 790 automated checks cover the accounting, the roles and the security.
+  - nearly 900 automated checks cover the accounting, the roles and the security.
 
 ## Talking points: the integration
 

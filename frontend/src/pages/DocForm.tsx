@@ -6,25 +6,33 @@ import { IconBarcode, IconPlus, IconTrash, IconAlertTriangle } from '@tabler/ico
 import { api, ok } from '../api'
 import { useApp, DOC_NAMES, CUSTOMER_DOCS, SUPPLIER_DOCS, today, fmtDate, qty as fq } from '../app-context'
 import { AccountSelect, CustomerSelect, ItemSelect, SupplierSelect, isBankOrCash } from '../components/Pickers'
+import { LocationSelect, stockAt, useLocations } from '../components/Locations'
 
 interface L { key: number; item_id: number | null; item?: any; description: string; qty: number; uom: string | null; uom_rate: number; unit_price: number; discount: number; account_id: number | null; debit: number; credit: number }
 let K = 1
 const blank = (): L => ({ key: K++, item_id: null, description: '', qty: 1, uom: null, uom_rate: 1, unit_price: 0, discount: 0, account_id: null, debit: 0, credit: 0 })
-const ITEM_DOCS = ['QT', 'SO', 'DO', 'IV', 'CS', 'CN', 'DN', 'PO', 'GR', 'PI', 'AJ']
+const ITEM_DOCS = ['QT', 'SO', 'DO', 'IV', 'CS', 'CN', 'DN', 'PO', 'GR', 'PI', 'AJ', 'ST']
 const MONEY_DOCS = ['OR', 'PV']
+// documents that move goods, and what their stock location means
+const PLACE_LABEL: Record<string, string> = { DO: 'Goods from', IV: 'Goods from', CS: 'Goods from', CN: 'Goods back into', GR: 'Goods into', PI: 'Goods into', AJ: 'Location', ST: 'Move from' }
 
 export default function DocForm() {
   const params = useParams(); const nav = useNavigate(); const { money, me, companyId, company } = useApp()
   const batch = company?.posting_method === 'batch'   // company set up for 'review before posting'
   const [type, setType] = useState(params.type || '')
   const [docId] = useState<number | null>(params.id ? Number(params.id) : null)
-  const [h, setH] = useState<any>({ doc_date: today(), customer_id: null, supplier_id: null, bank_account_id: null, to_account_id: null, description: '', reference: '', total: 0 })
+  const [h, setH] = useState<any>({ doc_date: today(), customer_id: null, supplier_id: null, bank_account_id: null, to_account_id: null, location_id: null, to_location_id: null, description: '', reference: '', total: 0 })
   const [party, setParty] = useState<any>(null)
   const [lines, setLines] = useState<L[]>([blank()])
   const [open, setOpen] = useState<any[]>([]); const [alloc, setAlloc] = useState<Record<number, number>>({})
   const [busy, setBusy] = useState(false); const [scan, setScan] = useState(''); const scanRef = useRef<HTMLInputElement>(null)
   const isCust = CUSTOMER_DOCS.includes(type), isSupp = SUPPLIER_DOCS.includes(type)
   const seesCost = me!.sees_cost
+  const locs = useLocations(); const isST = type === 'ST'
+  const moved = /^(DO|GR)-/.test(h.source_no || '')                             // made from a delivery or receipt: the goods have already moved
+  const choosePlace = !!PLACE_LABEL[type] && !moved && (locs.many || isST)
+  const place: number | null = h.location_id ?? locs.def?.id ?? null
+  const inStock = (it: any) => choosePlace && locs.many ? stockAt(it, place) : Number(it.qty_on_hand)
 
   useEffect(() => {
     if (!docId) return
@@ -72,20 +80,26 @@ export default function DocForm() {
 
   useEffect(() => { if (type === 'CS' && !h.bank_account_id) api('/accounts').then((a: any[]) => setH((x: any) => ({ ...x, bank_account_id: a.find(r => r.special === 'CASH')?.id ?? null }))) }, [type])
 
+  // opened from an item's page (?item=<id>)
+  const forItem = Number(new URLSearchParams(window.location.search).get('item')) || null
+  useEffect(() => { if (forItem && !docId && companyId !== 'ALL' && ITEM_DOCS.includes(type)) pickItem(lines[0].key, forItem) }, [forItem])
+
   if (companyId === 'ALL') return <Alert>Choose one company at the top first.</Alert>
+  if (isST && locs.loaded && !locs.many && !docId) return <Alert title="You have only one stock location">Add another place first, such as a shop or a van. Then you can move goods between them.
+    <Group mt="sm"><Button size="xs" onClick={() => nav('/locations')}>Stock locations</Button></Group></Alert>
 
   const setLine = (key: number, patch: Partial<L>) => setLines(ls => ls.map(l => l.key === key ? { ...l, ...patch } : l))
   const pickItem = async (key: number, id: number | null) => {
     if (!id) return setLine(key, { item_id: null, item: null })
     const it = await api(`/items/${id}`)
     const base = (it.uoms || []).find((u: any) => Number(u.rate) === 1)
-    const price = type === 'AJ' ? 0 : ['PO', 'GR', 'PI'].includes(type) ? Number(it.avg_cost || 0) : Number(base?.price ?? it.sell_price ?? 0)
+    const price = ['AJ', 'ST'].includes(type) ? 0 : ['PO', 'GR', 'PI'].includes(type) ? Number(it.avg_cost || 0) : Number(base?.price ?? it.sell_price ?? 0)
     setLine(key, { item_id: id, item: it, description: it.description, uom: it.base_uom, uom_rate: 1, unit_price: Math.round(price * 10000) / 10000 })
   }
   const pickUom = (l: L, uom: string | null) => {
     const u = l.item?.uoms?.find((x: any) => x.uom === uom)
     if (!u) return
-    const price = ['PO', 'GR', 'PI'].includes(type) ? Number(l.item.avg_cost || 0) * Number(u.rate) : Number(u.price || 0)
+    const price = isST ? 0 : ['PO', 'GR', 'PI'].includes(type) ? Number(l.item.avg_cost || 0) * Number(u.rate) : Number(u.price || 0)
     setLine(l.key, { uom, uom_rate: Number(u.rate), unit_price: Math.round(price * 10000) / 10000 })
   }
   const onScan = async (e: any) => {
@@ -96,7 +110,7 @@ export default function DocForm() {
       setLines(ls => {
         const same = ls.find(l => l.item_id === r.id && l.uom === r.uom)
         if (same) return ls.map(l => l === same ? { ...l, qty: l.qty + 1 } : l)
-        const nl = { ...blank(), item_id: r.id, item: it, description: it.description, uom: r.uom, uom_rate: Number(r.rate), unit_price: Number(u?.price ?? it.sell_price) }
+        const nl = { ...blank(), item_id: r.id, item: it, description: it.description, uom: r.uom, uom_rate: Number(r.rate), unit_price: isST ? 0 : Number(u?.price ?? it.sell_price) }
         return [...ls.filter(l => l.item_id || l.description), nl]
       })
     } catch { ok(`No item with barcode ${scan}`) }
@@ -117,7 +131,7 @@ export default function DocForm() {
   const save = async (post: boolean) => {
     setBusy(true)
     try {
-      const body = { doc_type: type, ...h, doc_date: typeof h.doc_date === 'string' ? h.doc_date.slice(0, 10) : h.doc_date, total, post,
+      const body = { doc_type: type, ...h, doc_date: typeof h.doc_date === 'string' ? h.doc_date.slice(0, 10) : h.doc_date, location_id: choosePlace ? place : null, total, post,
         lines: lines.filter(l => l.item_id || l.description || l.account_id).map(l => ({ ...l, item: undefined })),
         allocations: Object.entries(alloc).filter(([, v]) => v > 0).map(([k, v]) => ({ to_doc_id: Number(k), amount: v })) }
       const r = docId ? await api(`/documents/${docId}`, { method: 'PUT', body }) : await api('/documents', { body })
@@ -127,7 +141,8 @@ export default function DocForm() {
   }
 
   const overLimit = party && isCust && Number(party.credit_limit) > 0 && Number(party.balance) + total > Number(party.credit_limit)
-  const lowStock = lines.filter(l => l.item && ['IV', 'CS', 'DO', 'SO'].includes(type) && l.qty * l.uom_rate > Number(l.item.qty_on_hand))
+  const lowStock = lines.filter(l => l.item && (['IV', 'CS', 'DO', 'SO', 'ST'].includes(type)) && !moved && l.qty * l.uom_rate > inStock(l.item))
+  const placeName = locs.active.find(l => l.id === place)?.name
 
   return (
     <>
@@ -147,6 +162,8 @@ export default function DocForm() {
           {['OR', 'PV', 'CS', 'TR'].includes(type) && <Grid.Col span={{ base: 12, md: 4 }}>
             <AccountSelect label={type === 'TR' ? 'From account' : type === 'PV' ? 'Pay from' : 'Paid into'} required accountFilter={isBankOrCash} value={h.bank_account_id} onChange={id => setH({ ...h, bank_account_id: id })} /></Grid.Col>}
           {type === 'TR' && <Grid.Col span={{ base: 12, md: 4 }}><AccountSelect label="To account" required accountFilter={isBankOrCash} value={h.to_account_id} onChange={id => setH({ ...h, to_account_id: id })} /></Grid.Col>}
+          {choosePlace && <Grid.Col span={{ base: 12, md: isST ? 3 : 2 }}><LocationSelect label={PLACE_LABEL[type]} required list={locs.active} value={place} onChange={id => setH({ ...h, location_id: id })} /></Grid.Col>}
+          {isST && <Grid.Col span={{ base: 12, md: 3 }}><LocationSelect label="Move to" required list={locs.active.filter(l => l.id !== place)} value={h.to_location_id === place ? null : h.to_location_id} onChange={id => setH({ ...h, to_location_id: id })} /></Grid.Col>}
           <Grid.Col span={{ base: 6, md: 2 }}><DateInput label="Date" required valueFormat="DD MMM YYYY" value={h.doc_date ? new Date(h.doc_date) : null}
             onChange={d => setH({ ...h, doc_date: d ? new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10) : today() })} /></Grid.Col>
           {[...MONEY_DOCS, 'TR'].includes(type) && <Grid.Col span={{ base: 6, md: 2 }}><NumberInput label="Amount" required min={0} decimalScale={2} thousandSeparator value={h.total} onChange={v => setH({ ...h, total: Number(v) || 0 })} /></Grid.Col>}
@@ -159,28 +176,28 @@ export default function DocForm() {
       {ITEM_DOCS.includes(type) && (
         <Paper withBorder radius="md" p="md" mb="md">
           <Group justify="space-between" mb="xs">
-            <Text fw={600}>{type === 'AJ' ? 'Items to adjust (use a minus quantity to remove stock)' : 'Items'}</Text>
+            <Text fw={600}>{type === 'AJ' ? 'Items to adjust (use a minus quantity to remove stock)' : isST ? 'Items to move' : 'Items'}</Text>
             {type !== 'AJ' && <form onSubmit={onScan}><TextInput ref={scanRef} size="xs" w={240} leftSection={<IconBarcode size={16} />} placeholder="Scan or type barcode, press Enter" value={scan} onChange={e => setScan(e.currentTarget.value)} /></form>}
           </Group>
           <Table className="doc-lines" verticalSpacing={6}>
             <Table.Thead><Table.Tr><Table.Th w="38%">Item</Table.Th><Table.Th w={110}>Unit</Table.Th><Table.Th w={110} className="num">Qty</Table.Th>
-              <Table.Th w={130} className="num">{type === 'AJ' ? 'Unit cost (in only)' : 'Unit price'}</Table.Th>{type !== 'AJ' && <Table.Th w={110} className="num">Discount</Table.Th>}
-              {type !== 'AJ' && <Table.Th className="num">Amount</Table.Th>}<Table.Th w={40} /></Table.Tr></Table.Thead>
+              {!isST && <Table.Th w={130} className="num">{type === 'AJ' ? 'Unit cost (in only)' : 'Unit price'}</Table.Th>}{type !== 'AJ' && !isST && <Table.Th w={110} className="num">Discount</Table.Th>}
+              {type !== 'AJ' && !isST && <Table.Th className="num">Amount</Table.Th>}<Table.Th w={40} /></Table.Tr></Table.Thead>
             <Table.Tbody>
               {lines.map(l => (
                 <Table.Tr key={l.key}>
                   <Table.Td>
                     <ItemSelect value={l.item_id} initial={l.item} onChange={id => pickItem(l.key, id)} size="sm" />
-                    {l.item && <Text size="xs" c="dimmed" mt={2}>In stock {fq(l.item.qty_on_hand)} {l.item.base_uom}{seesCost && l.item.avg_cost != null ? ` · avg cost ${money(l.item.avg_cost)}` : ''}</Text>}
+                    {l.item && <Text size="xs" c="dimmed" mt={2}>{choosePlace && locs.many ? `${fq(inStock(l.item))} at ${placeName} · ${fq(l.item.qty_on_hand)} in all` : `In stock ${fq(l.item.qty_on_hand)}`} {l.item.base_uom}{seesCost && !isST && l.item.avg_cost != null ? ` · avg cost ${money(l.item.avg_cost)}` : ''}</Text>}
                     {!l.item_id && ['PI', 'DN'].includes(type) && <Group gap={6} mt={4} grow>
                       <TextInput size="xs" placeholder="Or describe a service / expense" value={l.description} onChange={e => setLine(l.key, { description: e.currentTarget.value })} />
                       <AccountSelect size="xs" placeholder="Account" value={l.account_id} onChange={id => setLine(l.key, { account_id: id })} /></Group>}
                   </Table.Td>
                   <Table.Td><Select size="sm" searchable selectFirstOptionOnChange allowDeselect={false} nothingFoundMessage="No match" comboboxProps={{ width: 200 }} data={(l.item?.uoms || []).map((u: any) => ({ value: u.uom, label: Number(u.rate) === 1 ? u.uom : `${u.uom} (${Number(u.rate)} ${l.item.base_uom})` }))} value={l.uom} onChange={v => pickUom(l, v)} disabled={!l.item} /></Table.Td>
                   <Table.Td><NumberInput size="sm" value={l.qty} onChange={v => setLine(l.key, { qty: Number(v) || 0 })} decimalScale={4} hideControls styles={{ input: { textAlign: 'right' } }} /></Table.Td>
-                  <Table.Td><NumberInput size="sm" value={l.unit_price} onChange={v => setLine(l.key, { unit_price: Number(v) || 0 })} decimalScale={4} min={0} hideControls thousandSeparator styles={{ input: { textAlign: 'right' } }} /></Table.Td>
-                  {type !== 'AJ' && <Table.Td><NumberInput size="sm" value={l.discount} onChange={v => setLine(l.key, { discount: Number(v) || 0 })} decimalScale={2} min={0} hideControls styles={{ input: { textAlign: 'right' } }} /></Table.Td>}
-                  {type !== 'AJ' && <Table.Td className="num" fw={600}>{money(amount(l))}</Table.Td>}
+                  {!isST && <Table.Td><NumberInput size="sm" value={l.unit_price} onChange={v => setLine(l.key, { unit_price: Number(v) || 0 })} decimalScale={4} min={0} hideControls thousandSeparator styles={{ input: { textAlign: 'right' } }} /></Table.Td>}
+                  {type !== 'AJ' && !isST && <Table.Td><NumberInput size="sm" value={l.discount} onChange={v => setLine(l.key, { discount: Number(v) || 0 })} decimalScale={2} min={0} hideControls styles={{ input: { textAlign: 'right' } }} /></Table.Td>}
+                  {type !== 'AJ' && !isST && <Table.Td className="num" fw={600}>{money(amount(l))}</Table.Td>}
                   <Table.Td><ActionIcon variant="subtle" color="gray" aria-label="Remove line" onClick={() => setLines(ls => ls.length > 1 ? ls.filter(x => x.key !== l.key) : [blank()])}><IconTrash size={16} /></ActionIcon></Table.Td>
                 </Table.Tr>
               ))}
@@ -188,9 +205,9 @@ export default function DocForm() {
           </Table>
           <Group justify="space-between" mt="sm">
             <Button variant="light" size="xs" leftSection={<IconPlus size={14} />} onClick={() => setLines(ls => [...ls, blank()])}>Add line</Button>
-            {type !== 'AJ' && <Text size="lg" fw={700}>Total {money(total)}</Text>}
+            {type !== 'AJ' && !isST && <Text size="lg" fw={700}>Total {money(total)}</Text>}
           </Group>
-          {lowStock.length > 0 && <Alert mt="sm" color="orange" icon={<IconAlertTriangle size={18} />}>Not enough stock for {lowStock.map(l => l.item.code).join(', ')}. You can still save; stock will go negative.</Alert>}
+          {lowStock.length > 0 && <Alert mt="sm" color="orange" icon={<IconAlertTriangle size={18} />}>Not enough stock{choosePlace && locs.many ? ` at ${placeName}` : ''} for {lowStock.map(l => l.item.code).join(', ')}. {isST ? 'A transfer can only move what is there.' : 'You can still save; stock will go negative.'}</Alert>}
         </Paper>
       )}
 
@@ -235,11 +252,11 @@ export default function DocForm() {
       <Group justify="flex-end" className="no-print">
         <Button variant="default" onClick={() => nav(-1)}>Back</Button>
         {batch ? <>
-          <Button variant="light" loading={busy} onClick={() => save(true)} disabled={type === 'JE' && Math.abs(jeDr - jeCr) > 0.001}>
+          <Button variant="light" loading={busy} onClick={() => save(true)} disabled={(type === 'JE' && Math.abs(jeDr - jeCr) > 0.001) || (isST && !h.to_location_id)}>
             {['QT', 'SO', 'PO'].includes(type) ? 'Save & confirm now' : 'Post now'}</Button>
-          <Button loading={busy} onClick={() => save(false)}>Save for review</Button></> : <>
-          <Button variant="light" loading={busy} onClick={() => save(false)}>Save draft</Button>
-          <Button loading={busy} onClick={() => save(true)} disabled={type === 'JE' && Math.abs(jeDr - jeCr) > 0.001}>
+          <Button loading={busy} disabled={isST && !h.to_location_id} onClick={() => save(false)}>Save for review</Button></> : <>
+          <Button variant="light" loading={busy} disabled={isST && !h.to_location_id} onClick={() => save(false)}>Save draft</Button>
+          <Button loading={busy} onClick={() => save(true)} disabled={(type === 'JE' && Math.abs(jeDr - jeCr) > 0.001) || (isST && !h.to_location_id)}>
             {['QT', 'SO', 'PO'].includes(type) ? 'Save & confirm' : 'Save & post'}</Button></>}
       </Group>
     </>

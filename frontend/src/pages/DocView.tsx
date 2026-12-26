@@ -5,18 +5,20 @@ import { IconArrowRight, IconPrinter, IconCheck, IconX, IconEdit } from '@tabler
 import { api, ok } from '../api'
 import { useApp, DOC_NAMES, fmtDate, qty } from '../app-context'
 import { statusBadge } from './DocList'
+import { useLocations } from '../components/Locations'
 import PaymentModal from '../components/PaymentModal'
 
 export default function DocView() {
   const { id } = useParams(); const nav = useNavigate(); const { money, company, me, can, tick } = useApp()
   const [d, setD] = useState<any>(null); const [confirm, setConfirm] = useState(false); const [paying, setPaying] = useState(false)
-  const load = () => api(`/documents/${id}`).then(setD)
+  const load = () => api(`/documents/${id}`).then(setD); const { all: places } = useLocations()
   useEffect(() => { load() }, [id, tick])
   if (!d) return null
   const act = async (path: string, msg: string) => { await api(`/documents/${id}/${path}`, { method: 'POST' }); ok(msg); load() }
   const convert = async (to: string) => { const r = await api(`/documents/${id}/convert/${to}`, { method: 'POST' }); ok(`${DOC_NAMES[to]} ${r.doc_no} created as a draft`); nav(`/doc/${r.id}/edit`) }
   const party = d.customer_name || d.supplier_name
   const isItems = d.lines.some((l: any) => l.item_id || l.qty > 0)
+  const isST = d.doc_type === 'ST'
   const isJE = ['JE', 'OB'].includes(d.doc_type)
 
   return (
@@ -44,6 +46,8 @@ export default function DocView() {
           <Grid w={420} gutter={4}>
             <Grid.Col span={5}><Text c="dimmed" size="sm">Date</Text></Grid.Col><Grid.Col span={7}><Text size="sm">{fmtDate(d.doc_date)}</Text></Grid.Col>
             {party && <><Grid.Col span={5}><Text c="dimmed" size="sm">{d.customer_name ? 'Customer' : 'Supplier'}</Text></Grid.Col><Grid.Col span={7}><Text size="sm" fw={600}>{party}</Text></Grid.Col></>}
+            {d.location_name && (isST || (places.length > 1 && !isJE)) && <><Grid.Col span={5}><Text c="dimmed" size="sm">{isST ? 'Moved from' : 'Stock location'}</Text></Grid.Col><Grid.Col span={7}><Text size="sm" fw={isST ? 600 : undefined}>{d.location_name}</Text></Grid.Col></>}
+            {d.to_location_name && <><Grid.Col span={5}><Text c="dimmed" size="sm">Moved to</Text></Grid.Col><Grid.Col span={7}><Text size="sm" fw={600}>{d.to_location_name}</Text></Grid.Col></>}
             {d.reference && <><Grid.Col span={5}><Text c="dimmed" size="sm">Reference</Text></Grid.Col><Grid.Col span={7}><Text size="sm">{d.reference}</Text></Grid.Col></>}
             {d.source_no && <><Grid.Col span={5}><Text c="dimmed" size="sm">Created from</Text></Grid.Col><Grid.Col span={7}><Text size="sm" c="blue" className="clickable" onClick={() => nav('/doc/' + d.source_doc_id)}>{d.source_no}</Text></Grid.Col></>}
             {d.created_by_name && <><Grid.Col span={5}><Text c="dimmed" size="sm">Entered by</Text></Grid.Col><Grid.Col span={7}><Text size="sm">{d.created_by_name}</Text></Grid.Col></>}
@@ -52,10 +56,10 @@ export default function DocView() {
         {d.description && <Text mt="md">{d.description}</Text>}
 
         {isItems && !isJE && <Table mt="lg" verticalSpacing="xs">
-          <Table.Thead><Table.Tr><Table.Th>Item</Table.Th><Table.Th>Description</Table.Th><Table.Th className="num">Qty</Table.Th><Table.Th>Unit</Table.Th><Table.Th className="num">Unit price</Table.Th><Table.Th className="num">Discount</Table.Th><Table.Th className="num">Amount</Table.Th></Table.Tr></Table.Thead>
+          <Table.Thead><Table.Tr><Table.Th>Item</Table.Th><Table.Th>Description</Table.Th><Table.Th className="num">Qty</Table.Th><Table.Th>Unit</Table.Th>{!isST && <><Table.Th className="num">Unit price</Table.Th><Table.Th className="num">Discount</Table.Th><Table.Th className="num">Amount</Table.Th></>}</Table.Tr></Table.Thead>
           <Table.Tbody>{d.lines.map((l: any) => (
             <Table.Tr key={l.id}><Table.Td fw={600}>{l.item_code || l.account_code}</Table.Td><Table.Td>{l.description}</Table.Td><Table.Td className="num">{qty(l.qty)}</Table.Td><Table.Td>{l.uom}</Table.Td>
-              <Table.Td className="num">{money(l.unit_price, { symbol: false })}</Table.Td><Table.Td className="num">{Number(l.discount) ? money(l.discount, { symbol: false }) : ''}</Table.Td><Table.Td className="num">{money(l.amount, { symbol: false })}</Table.Td></Table.Tr>))}
+              {!isST && <><Table.Td className="num">{money(l.unit_price, { symbol: false })}</Table.Td><Table.Td className="num">{Number(l.discount) ? money(l.discount, { symbol: false }) : ''}</Table.Td><Table.Td className="num">{money(l.amount, { symbol: false })}</Table.Td></>}</Table.Tr>))}
           </Table.Tbody>
         </Table>}
         {isJE && <Table mt="lg"><Table.Thead><Table.Tr><Table.Th>Account</Table.Th><Table.Th>Description</Table.Th><Table.Th className="num">Debit</Table.Th><Table.Th className="num">Credit</Table.Th></Table.Tr></Table.Thead>
@@ -81,7 +85,7 @@ export default function DocView() {
           {Number(d.unapplied) > 0 && <Text size="sm" mt={4}>{money(d.unapplied)} {d.allocations.length ? 'is' : 'was'} kept on account (not matched to an invoice).</Text>}
         </>}
         <Group justify="flex-end" mt="md"><Stack gap={2} align="flex-end">
-          <Text size="xl" fw={700}>Total {money(d.total)}</Text>
+          {!isST && <Text size="xl" fw={700}>Total {money(d.total)}</Text>}
           {['IV', 'DN', 'PI'].includes(d.doc_type) && d.status === 'posted' && <Text c={Number(d.outstanding) > 0 ? 'orange' : 'teal'} fw={600}>Outstanding {money(d.outstanding)}</Text>}
           {d.unapplied != null && d.status === 'posted' && Number(d.unapplied) > 0 && <Text c="dimmed">Not yet matched {money(d.unapplied)}</Text>}
         </Stack></Group>
@@ -112,7 +116,7 @@ export default function DocView() {
 
       {['IV', 'DN', 'PI'].includes(d.doc_type) && <PaymentModal docId={d.id} opened={paying} onClose={() => setPaying(false)} onDone={load} />}
       <Modal opened={confirm} onClose={() => setConfirm(false)} title={`Cancel ${d.doc_no}?`}>
-        <Text size="sm" mb="md">{d.status === 'posted' ? 'Its ledger entries and stock movements will be reversed. This is recorded in the history.' : 'The draft will be marked as cancelled.'}</Text>
+        <Text size="sm" mb="md">{d.status === 'posted' && isST ? `The goods go back to ${d.location_name}. This is recorded in the history.` : d.status === 'posted' ? 'Its ledger entries and stock movements will be reversed. This is recorded in the history.' : 'The draft will be marked as cancelled.'}</Text>
         {company?.locked_until && <Alert mb="md" color="gray">Periods up to {fmtDate(company.locked_until)} are locked.</Alert>}
         <Group justify="flex-end"><Button variant="default" onClick={() => setConfirm(false)}>Keep it</Button>
           <Button color="red" onClick={async () => { setConfirm(false); await act('cancel', `${d.doc_no} cancelled`) }}>Cancel document</Button></Group>

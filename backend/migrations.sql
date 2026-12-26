@@ -122,3 +122,24 @@ INSERT INTO item_category (company_id, name)
   SELECT DISTINCT ON (company_id, upper(trim(item_group))) company_id, trim(item_group) FROM item
   WHERE coalesce(trim(item_group), '') <> '' ORDER BY company_id, upper(trim(item_group)), trim(item_group)
   ON CONFLICT DO NOTHING;
+
+-- Stock locations: the places a company keeps goods (warehouse, shop, van). Every stock movement happens at one of them.
+-- Cost stays one average per item for the whole company, so moving goods between places never changes what they cost.
+CREATE TABLE IF NOT EXISTS stock_location (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company, name text NOT NULL,
+  is_default boolean NOT NULL DEFAULT false,         -- used when nobody chooses: always exactly one per company
+  is_till boolean NOT NULL DEFAULT false,            -- offered first when a till counter is opened
+  active boolean NOT NULL DEFAULT true
+);
+CREATE UNIQUE INDEX IF NOT EXISTS stock_location_name ON stock_location (company_id, upper(name));
+CREATE UNIQUE INDEX IF NOT EXISTS stock_location_default ON stock_location (company_id) WHERE is_default;
+CREATE UNIQUE INDEX IF NOT EXISTS stock_location_till ON stock_location (company_id) WHERE is_till;
+ALTER TABLE document ADD COLUMN IF NOT EXISTS location_id int REFERENCES stock_location;      -- where the goods go out or come in
+ALTER TABLE document ADD COLUMN IF NOT EXISTS to_location_id int REFERENCES stock_location;   -- ST: where they are moved to
+ALTER TABLE stock_move ADD COLUMN IF NOT EXISTS location_id int REFERENCES stock_location;
+ALTER TABLE pos_shift ADD COLUMN IF NOT EXISTS location_id int REFERENCES stock_location;     -- the stock this counter sells from
+CREATE INDEX IF NOT EXISTS stock_move_location ON stock_move (location_id, item_id);
+-- everything recorded before there were locations belongs to "Main" (also done by engine.ensure_locations after a restore)
+INSERT INTO stock_location (company_id, name, is_default) SELECT id, 'Main', true FROM company ON CONFLICT DO NOTHING;
+UPDATE stock_move m SET location_id = l.id FROM stock_location l WHERE m.location_id IS NULL AND l.company_id = m.company_id AND l.is_default;
+UPDATE document d SET location_id = m.location_id FROM stock_move m WHERE d.location_id IS NULL AND m.document_id = d.id;

@@ -18,6 +18,7 @@ import { FieldHome, FieldOrder, FieldMine, FieldRequest } from './pages/Field'
 import Pos from './pages/Pos'
 import CompanySetup from './pages/CompanySetup'
 import Users from './pages/Users'
+import Locations from './pages/Locations'
 import StartScreen from './pages/StartScreen'
 import OpenCompany from './pages/OpenCompany'
 import { AuditPacks, AuditPackView } from './pages/AuditPacks'
@@ -100,6 +101,7 @@ export default function App() {
         <Route path="/items" element={<Items />} />
         <Route path="/items/new" element={<ItemForm />} />
         <Route path="/items/:id" element={<ItemView />} />
+        <Route path="/locations" element={<Locations />} />
         <Route path="/accounts" element={<Accounts />} />
         <Route path="/accounts/:id" element={<Ledger />} />
         <Route path="/bank" element={<BankRec />} />

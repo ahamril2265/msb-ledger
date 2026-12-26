@@ -112,8 +112,8 @@ export default function OpeningBalances() {
           </Tabs.Panel>
         })}
         <Tabs.Panel value="stock" pt="sm">
-          {d.stock_editable ? <Text size="sm" c="dimmed" mb="xs">Quantity on hand and what each unit cost. Their value becomes the opening stock, and the starting average cost.</Text>
-            : <Alert color="gray" variant="light" p="xs" mb="xs">Opening stock is fixed now that items have been bought, sold or adjusted (changing it would break the average costs). Correct stock with a stock adjustment instead.</Alert>}
+          {d.stock_editable ? <Text size="sm" c="dimmed" mb="xs">Quantity on hand and what each unit cost. Their value becomes the opening stock, and the starting average cost. It all starts at your default stock location; move it to other places with a stock transfer afterwards.</Text>
+            : <Alert color="gray" variant="light" p="xs" mb="xs">Opening stock is fixed now that items have been bought, sold, moved or adjusted (changing it would break the average costs). Correct stock with a stock adjustment instead.</Alert>}
           <Paper withBorder radius="md"><ScrollArea.Autosize mah="60vh"><Table stickyHeader verticalSpacing={3} fz="sm">
             <Table.Thead><Table.Tr><Table.Th>Item</Table.Th><Table.Th>Description</Table.Th><Table.Th className="num">Quantity</Table.Th><Table.Th>Unit</Table.Th><Table.Th className="num">Unit cost</Table.Th><Table.Th className="num">Value</Table.Th></Table.Tr></Table.Thead>
             <Table.Tbody>{d.items.filter(filt).map((i: any) => { const v = stk[i.id] || { qty: 0, unit_cost: 0, value: 0 }

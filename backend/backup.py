@@ -97,9 +97,11 @@ def load(cur, data):
             pk = cols[0]
             cur.executemany(f'UPDATE "{t}" SET "{c}"=%s WHERE "{pk}"=%s', [(r[c], r[pk]) for r in rows if r.get(c) is not None])
         counts[t] = len(rows)
+    import engine
     # serial ids continue after the restored rows
     for t, c, seq in _serials(cur):
         if t not in KEPT_HERE: cur.execute(f'SELECT setval(%s, coalesce((SELECT max("{c}") FROM "{t}"), 0) + 1, false)', (seq,))
+    engine.ensure_locations(cur)          # an older backup has no stock locations
     return counts
 
 

@@ -12,14 +12,16 @@ Posting rules (Dr / Cr):
   OR  bank / customer      PV supplier / bank      TR destination / source
   JE  as entered           AJ stock / stock adjustment (or reverse)      OB as entered, stock lines set opening stock
   TI  stock / due to sister company        (stock copied in from the other group company, at its cost)
+  ST  nothing in the ledger: goods move from one stock location to another at the same cost
   QT SO PO post nothing (commercial documents only)
 """
 from decimal import Decimal
 from db import one, all_, D, r2, Rule
 
 NON_POSTING = {'QT', 'SO', 'PO'}
+STOCK_DOCS = {'DO', 'IV', 'CS', 'CN', 'GR', 'PI', 'AJ', 'OB', 'TI', 'ST'}      # may move goods, so they have a stock location
 PREFIX = {'QT': 'QT', 'SO': 'SO', 'DO': 'DO', 'IV': 'IV', 'CS': 'CS', 'CN': 'CN', 'DN': 'DN', 'PO': 'PO', 'GR': 'GR',
-          'PI': 'PI', 'OR': 'OR', 'PV': 'PV', 'JE': 'JV', 'TR': 'TR', 'AJ': 'AJ', 'OB': 'OB', 'TI': 'TI'}
+          'PI': 'PI', 'OR': 'OR', 'PV': 'PV', 'JE': 'JV', 'TR': 'TR', 'AJ': 'AJ', 'OB': 'OB', 'TI': 'TI', 'ST': 'ST'}
 
 
 def next_no(cur, company_id, doc_type):
@@ -42,7 +44,59 @@ def check_period(cur, company_id, doc_date):
 
 
 # ---------------- stock ----------------
-def stock_in(cur, doc, item_id, qty, unit_cost):
+def default_location(cur, company_id):
+    """Where goods go when nobody chooses a place. Every company has one; it is made the first time it is needed."""
+    find = lambda: one(cur, "SELECT id FROM stock_location WHERE company_id=%s AND is_default", company_id)
+    row = find()
+    if not row:
+        cur.execute("INSERT INTO stock_location(company_id,name,is_default) VALUES (%s,'Main',true) ON CONFLICT DO NOTHING", (company_id,))
+        row = find()
+    return row['id']
+
+
+def ensure_locations(cur):
+    """After restoring a backup from before there were locations: goods without a place belong to their company's default one."""
+    for c in all_(cur, "SELECT DISTINCT company_id AS id FROM stock_move WHERE location_id IS NULL"):
+        loc = default_location(cur, c['id'])
+        cur.execute("UPDATE stock_move SET location_id=%s WHERE company_id=%s AND location_id IS NULL", (loc, c['id']))
+    cur.execute("UPDATE document d SET location_id = m.location_id FROM stock_move m WHERE d.location_id IS NULL AND m.document_id = d.id")
+
+
+def _use_location(cur, doc, key='location_id'):
+    """The document's stock location (the default when none was chosen). A place that was switched off can't be used."""
+    if not doc[key]:
+        doc[key] = default_location(cur, doc['company_id'])
+        cur.execute("UPDATE document SET location_id=%s WHERE id=%s", (doc[key], doc['id']))
+    l = one(cur, "SELECT name, active FROM stock_location WHERE id=%s AND company_id=%s", doc[key], doc['company_id'])
+    if not l: raise Rule('That stock location belongs to another company.')
+    if not l['active']: raise Rule(f"The stock location {l['name']} is switched off. Choose another, or switch it back on.")
+    return l['name']
+
+
+def _add_move(cur, doc, item_id, loc, qty, unit_cost, value, qty_after, avg_after):
+    cur.execute("""INSERT INTO stock_move(company_id,item_id,document_id,move_date,qty,unit_cost,value,qty_after,avg_cost_after,location_id)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (doc['company_id'], item_id, doc['id'], doc['doc_date'], qty, unit_cost, value, qty_after, avg_after, loc))
+
+
+def stock_shift(cur, doc, item_id, qty, from_loc, to_loc):
+    """Move goods between two places of the same company. Quantity, average cost and value of the item stay as they are."""
+    it = one(cur, "SELECT code, qty_on_hand q, avg_cost a, stock_control FROM item WHERE id=%s FOR UPDATE", item_id)
+    if not it['stock_control']: raise Rule(f"{it['code']} is not a stock item, so it can't be moved.")
+    qty = D(qty)
+    # enough there today, and on the transfer's own date (it may be dated in the past)
+    here = one(cur, """SELECT coalesce(sum(qty),0) now, coalesce(sum(qty) FILTER (WHERE move_date <= %s),0) then_
+                          FROM stock_move WHERE item_id=%s AND location_id=%s""", doc['doc_date'], item_id, from_loc)
+    free = min(D(here['now']), D(here['then_']))
+    if qty > free:
+        name = one(cur, "SELECT name FROM stock_location WHERE id=%s", from_loc)['name']
+        when = '' if D(here['now']) <= D(here['then_']) else f" on {doc['doc_date']:%d %b %Y}"
+        raise Rule(f"{name} has only {max(free, Decimal(0)).normalize():f} of {it['code']}{when}, so {qty.normalize():f} can't be moved.")
+    value = r2(qty * D(it['a']))
+    _add_move(cur, doc, item_id, from_loc, -qty, it['a'], -value, it['q'], it['a'])
+    _add_move(cur, doc, item_id, to_loc, qty, it['a'], value, it['q'], it['a'])
+
+
+def stock_in(cur, doc, item_id, qty, unit_cost, loc=None):
     """Receive stock. The item's running value grows by exactly this inflow; average = value / quantity."""
     it = one(cur, "SELECT qty_on_hand q, avg_cost a, stock_value v, stock_control FROM item WHERE id=%s FOR UPDATE", item_id)
     if not it['stock_control']:
@@ -52,12 +106,11 @@ def stock_in(cur, doc, item_id, qty, unit_cost):
     new_q, new_v = q + qty, v + value
     new_a = (new_v / new_q) if new_q > 0 else (unit_cost or a)
     cur.execute("UPDATE item SET qty_on_hand=%s, avg_cost=%s, stock_value=%s WHERE id=%s", (new_q, new_a, new_v, item_id))
-    cur.execute("""INSERT INTO stock_move(company_id,item_id,document_id,move_date,qty,unit_cost,value,qty_after,avg_cost_after)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (doc['company_id'], item_id, doc['id'], doc['doc_date'], qty, unit_cost, value, new_q, new_a))
+    _add_move(cur, doc, item_id, loc or doc['location_id'], qty, unit_cost, value, new_q, new_a)
     return value
 
 
-def stock_out(cur, doc, item_id, qty):
+def stock_out(cur, doc, item_id, qty, loc=None):
     """Issue stock at the current weighted-average cost. Returns (cost value, unit cost)."""
     it = one(cur, "SELECT qty_on_hand q, avg_cost a, stock_value v, stock_control FROM item WHERE id=%s FOR UPDATE", item_id)
     if not it['stock_control']:
@@ -66,8 +119,7 @@ def stock_out(cur, doc, item_id, qty):
     value = v if qty == q else r2(qty * a)     # issuing everything takes the exact remaining value
     new_q, new_v = q - qty, v - value
     cur.execute("UPDATE item SET qty_on_hand=%s, stock_value=%s WHERE id=%s", (new_q, new_v, item_id))
-    cur.execute("""INSERT INTO stock_move(company_id,item_id,document_id,move_date,qty,unit_cost,value,qty_after,avg_cost_after)
-                   VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (doc['company_id'], item_id, doc['id'], doc['doc_date'], -qty, a, -value, new_q, a))
+    _add_move(cur, doc, item_id, loc or doc['location_id'], -qty, a, -value, new_q, a)
     return value, a
 
 
@@ -119,12 +171,13 @@ def post(cur, doc_id, user_id=None, allow_locked=False):
     total = r2(sum(D(l['amount']) for l in lines)) if t not in ('OR', 'PV', 'TR', 'JE', 'OB') else r2(doc['total'])
     if t not in NON_POSTING and not allow_locked:
         check_period(cur, cid, doc['doc_date'])
-    if t in ('IV', 'CS', 'CN', 'DN', 'PI', 'GR', 'DO', 'QT', 'SO', 'PO') and not lines:
+    if t in ('IV', 'CS', 'CN', 'DN', 'PI', 'GR', 'DO', 'QT', 'SO', 'PO', 'ST') and not lines:
         raise Rule("Add at least one line.")
 
     j = Journal(doc)
     A = lambda s: acct(cur, cid, s)
     src = _source_type(cur, doc)
+    if t in STOCK_DOCS and any(l['item_id'] for l in lines) and src not in ('DO', 'GR'): _use_location(cur, doc)   # (after DO/GR the goods have already moved)
 
     def cost_of_sales(line_filter=lambda l: True):
         for l in lines:
@@ -220,6 +273,13 @@ def post(cur, doc_id, user_id=None, allow_locked=False):
             elif qty < 0:
                 v, _ = stock_out(cur, doc, l['item_id'], -qty); j.dr(A('STOCK_ADJ'), v, 'Stock adjustment out'); j.cr(A('STOCK'), v)
         total = sum(r[1] for r in j.rows)
+    elif t == 'ST':
+        if not doc['to_location_id']: raise Rule('Choose where the goods are moved to.')
+        _use_location(cur, doc, 'to_location_id')
+        if doc['location_id'] == doc['to_location_id']: raise Rule('Choose two different locations.')
+        for l in lines:
+            if not l['item_id'] or D(l['qty']) <= 0: raise Rule('Choose an item and a quantity on every line.')
+            stock_shift(cur, doc, l['item_id'], D(l['qty']) * D(l['uom_rate']), doc['location_id'], doc['to_location_id'])
     else:
         raise Rule(f"Unknown document type {t}")
 
@@ -242,8 +302,10 @@ def cancel(cur, doc_id, user_id=None, allow_locked=False):
         if one(cur, "SELECT 1 FROM document WHERE source_doc_id=%s AND status='posted' LIMIT 1", doc_id):
             raise Rule("A later document was created from this one. Cancel that first.")
         for m in all_(cur, "SELECT * FROM stock_move WHERE document_id=%s ORDER BY id DESC", doc_id):
-            if D(m['qty']) > 0: stock_out(cur, doc, m['item_id'], D(m['qty']))
-            else: stock_in(cur, doc, m['item_id'], -D(m['qty']), D(m['unit_cost']))
+            if doc['doc_type'] == 'ST':        # the goods go back, if they are still where they were moved to
+                if D(m['qty']) > 0: stock_shift(cur, doc, m['item_id'], D(m['qty']), doc['to_location_id'], doc['location_id'])
+            elif D(m['qty']) > 0: stock_out(cur, doc, m['item_id'], D(m['qty']), m['location_id'])
+            else: stock_in(cur, doc, m['item_id'], -D(m['qty']), D(m['unit_cost']), m['location_id'])
         cur.execute("DELETE FROM gl_entry WHERE document_id=%s", (doc_id,))
     cur.execute("UPDATE document SET status='cancelled' WHERE id=%s", (doc_id,))
     if doc['source_doc_id']:

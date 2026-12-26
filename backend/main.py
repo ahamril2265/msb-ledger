@@ -79,7 +79,7 @@ SEES_COST = {'admin', 'bookkeeper', 'store'}
 POS_COMPANY = os.environ.get('MSB_POS_COMPANY', 'MUSTAWA')   # the till runs for this company only
 DOC_PERM = {'QT': 'sales', 'SO': 'sales', 'DO': 'delivery', 'IV': 'sales', 'CS': 'sales', 'CN': 'sales', 'DN': 'sales',
             'OR': 'receipts', 'PO': 'purchases', 'GR': 'purchases', 'PI': 'accounting', 'PV': 'accounting', 'JE': 'accounting',
-            'TR': 'accounting', 'AJ': 'stock', 'OB': 'accounting', 'TI': 'accounting'}
+            'TR': 'accounting', 'AJ': 'stock', 'OB': 'accounting', 'TI': 'accounting', 'ST': 'stock'}
 CONVERT = {'QT': ['SO', 'IV'], 'SO': ['DO', 'IV'], 'DO': ['IV'], 'PO': ['GR', 'PI'], 'GR': ['PI']}
 
 
@@ -634,6 +634,15 @@ def add_supplier(b: Party, c: Ctx = Depends(company)):
         return one(cur, "SELECT id FROM supplier WHERE company_id=%s AND code=%s", c.cid, b.code.upper())
 
 
+def _by_location(cur, item_ids):
+    """{item id: [{id, name, qty}, ...]}: how much of each item is in which stock location (places with none are left out)."""
+    out = {}
+    for r in all_(cur, """SELECT m.item_id, l.id, l.name, sum(m.qty) qty FROM stock_move m JOIN stock_location l ON l.id=m.location_id
+                          WHERE m.item_id = ANY(%s) GROUP BY m.item_id, l.id HAVING sum(m.qty) <> 0 ORDER BY l.is_default DESC, upper(l.name)""", list(item_ids)):
+        out.setdefault(r.pop('item_id'), []).append(r)
+    return out
+
+
 def _item_out(c, r):
     if c.role not in SEES_COST:
         r.pop('avg_cost', None); r.pop('stock_value', None)
@@ -654,6 +663,8 @@ def items(q: str = '', low: bool = False, c: Ctx = Depends(company)):
                 {"AND i.stock_control AND i.qty_on_hand <= i.reorder_level AND i.reorder_level > 0" if low else ""}
                 ORDER BY (upper(i.code)=upper(%s) OR i.barcode=%s OR EXISTS (SELECT 1 FROM item_uom u WHERE u.item_id=i.id AND u.barcode=%s)) DESC,
                          (i.code ILIKE %s) DESC, i.code LIMIT 500""", c.cid, f'%{q}%', f'%{q}%', q, q, q, q, q, f'{q}%')
+        places = _by_location(cur, [r['id'] for r in rows])
+        for r in rows: r['locations'] = places.get(r['id'], [])
     return [_item_out(c, r) for r in rows]
 
 
@@ -675,9 +686,10 @@ def item(item_id: int, c: Ctx = Depends(company)):
         i = one(cur, "SELECT * FROM item WHERE id=%s AND company_id=%s", item_id, c.cid)
         if not i: raise HTTPException(404)
         i['uoms'] = all_(cur, "SELECT uom, rate, price, barcode FROM item_uom WHERE item_id=%s ORDER BY rate", item_id)
+        i['locations'] = _by_location(cur, [item_id]).get(item_id, [])
         if c.role in SEES_COST:
-            i['moves'] = all_(cur, """SELECT m.move_date, d.doc_type, d.doc_no, d.id document_id, m.qty, m.unit_cost, m.value, m.qty_after, m.avg_cost_after
-                                      FROM stock_move m JOIN document d ON d.id=m.document_id WHERE m.item_id=%s ORDER BY m.id DESC LIMIT 200""", item_id)
+            i['moves'] = all_(cur, """SELECT m.move_date, d.doc_type, d.doc_no, d.id document_id, m.qty, m.unit_cost, m.value, m.qty_after, m.avg_cost_after, l.name AS location
+                                      FROM stock_move m JOIN document d ON d.id=m.document_id LEFT JOIN stock_location l ON l.id=m.location_id WHERE m.item_id=%s ORDER BY m.id DESC LIMIT 200""", item_id)
     return _item_out(c, i)
 
 
@@ -709,6 +721,92 @@ def save_item(b: ItemIn, c: Ctx = Depends(company)):
         iid = im.item(b.code.upper(), b.description, b.item_group, uoms, b.barcode, b.reorder_level)
         cur.execute("UPDATE item SET reorder_level=%s WHERE id=%s", (b.reorder_level, iid))
         return {'id': iid}
+
+
+# ---------------- stock locations ----------------
+class LocationIn(BaseModel):
+    name: str
+
+
+class LocationEdit(BaseModel):
+    name: Optional[str] = None
+    active: Optional[bool] = None
+    is_default: Optional[bool] = None     # true: goods go here when nobody chooses
+    is_till: Optional[bool] = None        # true: offered first when a till counter is opened
+
+
+def _location_name(cur, cid, name, but=0):
+    name = ' '.join(name.split())[:40]
+    if not name: raise Rule('Give the location a name.')
+    if one(cur, "SELECT 1 FROM stock_location WHERE company_id=%s AND upper(name)=upper(%s) AND id<>%s", cid, name, but): raise Rule(f'There is already a location called "{name}".')
+    return name
+
+
+@app.get('/api/stock-locations')
+def list_locations(c: Ctx = Depends(company)):
+    c.need('stock_view')
+    with tx() as cur:
+        engine.default_location(cur, c.cid)
+        return all_(cur, """SELECT l.id, l.name, l.active, l.is_default, l.is_till,
+                                (SELECT count(*) FROM (SELECT 1 FROM stock_move m WHERE m.location_id=l.id GROUP BY m.item_id HAVING sum(m.qty) <> 0) x) items,
+                                (l.is_default OR l.is_till OR EXISTS (SELECT 1 FROM stock_move m WHERE m.location_id=l.id) OR EXISTS (SELECT 1 FROM pos_shift s WHERE s.location_id=l.id)
+                                 OR EXISTS (SELECT 1 FROM document d WHERE l.id IN (d.location_id, d.to_location_id))) used
+                            FROM stock_location l WHERE l.company_id=%s ORDER BY l.is_default DESC, l.active DESC, upper(l.name)""", c.cid)
+
+
+@app.post('/api/stock-locations')
+def add_location(b: LocationIn, c: Ctx = Depends(company)):
+    c.need('stock')
+    with tx() as cur:
+        engine.default_location(cur, c.cid)
+        name = _location_name(cur, c.cid, b.name)
+        lid = one(cur, "INSERT INTO stock_location (company_id, name) VALUES (%s,%s) RETURNING id", c.cid, name)['id']
+        engine.audit(cur, c.cid, c.user['id'], 'stock_location', lid, 'create', {'name': name})
+    return {'id': lid, 'name': name}
+
+
+@app.put('/api/stock-locations/{lid}')
+def edit_location(lid: int, b: LocationEdit, c: Ctx = Depends(company)):
+    """Rename a place, switch it on or off, or make it the default or the till's place. Goods must be moved out before it is switched off."""
+    c.need('stock')
+    with tx() as cur:
+        l = one(cur, "SELECT * FROM stock_location WHERE id=%s AND company_id=%s FOR UPDATE", lid, c.cid)
+        if not l: raise HTTPException(404)
+        done = {}
+        if b.name is not None and b.name.strip() != l['name']:
+            done['name'] = _location_name(cur, c.cid, b.name, lid); done['was'] = l['name']
+            cur.execute("UPDATE stock_location SET name=%s WHERE id=%s", (done['name'], lid))
+        if b.active is not None and b.active != l['active']:
+            if not b.active:
+                if l['is_default']: raise Rule('This is the default location. Make another one the default first.')
+                if one(cur, "SELECT 1 FROM stock_move WHERE location_id=%s GROUP BY item_id HAVING sum(qty) <> 0 LIMIT 1", lid):
+                    raise Rule(f"There is still stock at {l['name']}. Move it out with a stock transfer first.")
+                if one(cur, "SELECT 1 FROM pos_shift WHERE location_id=%s AND closed_at IS NULL", lid): raise Rule('A till is selling from this location. Close the counter first.')
+                cur.execute("UPDATE stock_location SET is_till=false WHERE id=%s", (lid,))
+            cur.execute("UPDATE stock_location SET active=%s WHERE id=%s", (b.active, lid)); done['active'] = b.active
+        on = l['active'] if b.active is None else b.active
+        for k, want in (('is_default', b.is_default), ('is_till', b.is_till)):
+            if want is None or want == l[k]: continue
+            if want and not on: raise Rule('Switch the location on first.')
+            if k == 'is_default' and not want: raise Rule('Choose another location as the default instead.')
+            cur.execute(f"UPDATE stock_location SET {k}=false WHERE company_id=%s AND {k}", (c.cid,))
+            cur.execute(f"UPDATE stock_location SET {k}=%s WHERE id=%s", (want, lid)); done[k] = want
+        if done: engine.audit(cur, c.cid, c.user['id'], 'stock_location', lid, 'edit', done)
+    return {'ok': True}
+
+
+@app.delete('/api/stock-locations/{lid}')
+def delete_location(lid: int, c: Ctx = Depends(company)):
+    c.need('stock')
+    with tx() as cur:
+        l = one(cur, "SELECT * FROM stock_location WHERE id=%s AND company_id=%s FOR UPDATE", lid, c.cid)
+        if not l: raise HTTPException(404)
+        if l['is_default'] or l['is_till'] or one(cur, """SELECT 1 WHERE EXISTS (SELECT 1 FROM stock_move WHERE location_id=%s) OR EXISTS (SELECT 1 FROM pos_shift WHERE location_id=%s)
+                OR EXISTS (SELECT 1 FROM document WHERE %s IN (location_id, to_location_id))""", lid, lid, lid):
+            raise Rule(f"{l['name']} is in use or has a history, so it can't be deleted. Switch it off instead.")
+        cur.execute("DELETE FROM stock_location WHERE id=%s", (lid,))
+        engine.audit(cur, c.cid, c.user['id'], 'stock_location', lid, 'delete', {'name': l['name']})
+    return {'ok': True}
 
 
 # ---------------- product categories ----------------
@@ -944,6 +1042,8 @@ class DocIn(BaseModel):
     supplier_id: Optional[int] = None
     bank_account_id: Optional[int] = None
     to_account_id: Optional[int] = None
+    location_id: Optional[int] = None        # where the goods go out or come in (none = the default location)
+    to_location_id: Optional[int] = None     # ST: where they are moved to
     description: Optional[str] = None
     reference: Optional[str] = None
     total: float = 0
@@ -967,7 +1067,17 @@ def _validate(cur, cid, b):
         if off(a): raise Rule('That account is switched off. Switch it back on in the chart of accounts, or choose another.')
     if t == 'TR' and b.bank_account_id and b.bank_account_id == b.to_account_id: raise Rule('Choose two different accounts.')
     if t in ('OR', 'PV', 'TR') and b.post and D(b.total) <= 0: raise Rule('Enter an amount greater than zero.')
+    if t not in engine.STOCK_DOCS: b.location_id = None
+    if t != 'ST': b.to_location_id = None
+    for a in (b.location_id, b.to_location_id):
+        if not owned('stock_location', a): raise Rule('That stock location belongs to another company.')
+        if a and one(cur, "SELECT 1 FROM stock_location WHERE id=%s AND NOT active", a): raise Rule('That stock location is switched off. Choose another, or switch it back on.')
+    if t == 'ST':
+        if not (b.location_id and b.to_location_id): raise Rule('Choose where the goods are moved from and to.')
+        if b.location_id == b.to_location_id: raise Rule('Choose two different locations.')
+        for l in b.lines: l.unit_price = l.discount = 0          # moving goods has no price
     for i, l in enumerate(b.lines, 1):
+        if t == 'ST' and not l.item_id: raise Rule(f'Line {i}: choose an item.')
         if not owned('item', l.item_id) or not owned('account', l.account_id): raise Rule(f'Line {i}: item or account belongs to another company.')
         if off(l.account_id): raise Rule(f'Line {i}: that account is switched off.')
         if D(l.unit_price) < 0 or D(l.discount) < 0 or D(l.debit) < 0 or D(l.credit) < 0: raise Rule(f'Line {i}: amounts cannot be negative.')
@@ -1013,9 +1123,9 @@ def create_doc(b: DocIn, c: Ctx = Depends(company)):
     with tx() as cur:
         _validate(cur, c.cid, b)
         no = engine.next_no(cur, c.cid, b.doc_type)
-        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,supplier_id,bank_account_id,to_account_id,
-                        description,reference,source_doc_id,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                c.cid, b.doc_type, no, b.doc_date, b.customer_id, b.supplier_id, b.bank_account_id, b.to_account_id,
+        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,supplier_id,bank_account_id,to_account_id,location_id,to_location_id,
+                        description,reference,source_doc_id,created_by) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+                c.cid, b.doc_type, no, b.doc_date, b.customer_id, b.supplier_id, b.bank_account_id, b.to_account_id, b.location_id, b.to_location_id,
                 b.description, b.reference, b.source_doc_id, c.user['id'])
         total = _write_lines(cur, d['id'], b.lines)
         cur.execute("UPDATE document SET total=%s WHERE id=%s", (total, d['id']))
@@ -1033,9 +1143,9 @@ def update_doc(doc_id: int, b: DocIn, c: Ctx = Depends(company)):
         if d['status'] != 'draft': raise Rule('Only drafts can be edited. Cancel and re-enter a posted document.')
         if b.doc_type != d['doc_type']: raise Rule("A document's type can't be changed.")
         _validate(cur, c.cid, b)
-        cur.execute("""UPDATE document SET doc_date=%s, customer_id=%s, supplier_id=%s, bank_account_id=%s, to_account_id=%s,
+        cur.execute("""UPDATE document SET doc_date=%s, customer_id=%s, supplier_id=%s, bank_account_id=%s, to_account_id=%s, location_id=%s, to_location_id=%s,
                        description=%s, reference=%s WHERE id=%s""", (b.doc_date, b.customer_id, b.supplier_id, b.bank_account_id,
-                       b.to_account_id, b.description, b.reference, doc_id))
+                       b.to_account_id, b.location_id, b.to_location_id, b.description, b.reference, doc_id))
         total = _write_lines(cur, doc_id, b.lines)
         cur.execute("UPDATE document SET total=%s WHERE id=%s", (total, doc_id))
         engine.audit(cur, c.cid, c.user['id'], 'document', doc_id, 'edit', {'doc_no': d['doc_no']})
@@ -1057,8 +1167,8 @@ def list_docs(type: str, q: str = '', status: str = '', open_only: bool = False,
                    FROM allocation a JOIN document x ON x.id=a.to_doc_id WHERE a.from_doc_id=d.id) pays,
                 (SELECT json_agg(json_build_object('doc_id', x.id, 'doc_no', x.doc_no, 'amount', a.amount, 'date', x.doc_date) ORDER BY x.doc_date, x.id)
                    FROM allocation a JOIN document x ON x.id=a.from_doc_id WHERE a.to_doc_id=d.id) paid_by,
-                u.full_name created_by
-                FROM document d LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
+                u.full_name created_by, lo.name location_name, lt.name to_location_name
+                FROM document d LEFT JOIN stock_location lo ON lo.id=d.location_id LEFT JOIN stock_location lt ON lt.id=d.to_location_id LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
                 LEFT JOIN app_user u ON u.id=d.created_by
                 WHERE d.company_id=%s AND d.doc_type = ANY(%s) AND d.doc_type <> 'OB'
                 AND (d.doc_no ILIKE %s OR coalesce(cu.name,s.name,'') ILIKE %s OR coalesce(cu.code,s.code,'') ILIKE %s OR coalesce(d.reference,'') ILIKE %s
@@ -1075,7 +1185,8 @@ def list_docs(type: str, q: str = '', status: str = '', open_only: bool = False,
 def get_doc(doc_id: int, c: Ctx = Depends(company)):
     with tx() as cur:
         d = one(cur, """SELECT d.*, cu.name customer_name, cu.code customer_code, s.name supplier_name, s.code supplier_code,
-                        (SELECT doc_no FROM document x WHERE x.id=d.source_doc_id) source_no, u.full_name created_by_name
+                        (SELECT doc_no FROM document x WHERE x.id=d.source_doc_id) source_no, u.full_name created_by_name,
+                        (SELECT name FROM stock_location l WHERE l.id=d.location_id) location_name, (SELECT name FROM stock_location l WHERE l.id=d.to_location_id) to_location_name
                         FROM document d LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
                         LEFT JOIN app_user u ON u.id=d.created_by WHERE d.id=%s AND d.company_id=%s""", doc_id, c.cid)
         if not d: raise HTTPException(404)
@@ -1130,9 +1241,9 @@ def convert(doc_id: int, to: str, c: Ctx = Depends(company)):
         if to not in CONVERT.get(d['doc_type'], []): raise Rule(f"A {d['doc_type']} can't become a {to}.")
         if d['status'] != 'posted' or d['closed']: raise Rule('Only open, confirmed documents can be converted.')
         no = engine.next_no(cur, c.cid, to)
-        n = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,supplier_id,description,reference,source_doc_id,created_by,total)
-                        VALUES (%s,%s,%s,current_date,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
-                c.cid, to, no, d['customer_id'], d['supplier_id'], d['description'], d['reference'] or d['doc_no'], doc_id, c.user['id'], d['total'])
+        n = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,supplier_id,description,reference,source_doc_id,created_by,total,location_id)
+                        VALUES (%s,%s,%s,current_date,%s,%s,%s,%s,%s,%s,%s,(SELECT id FROM stock_location WHERE id=%s AND active)) RETURNING id""",
+                c.cid, to, no, d['customer_id'], d['supplier_id'], d['description'], d['reference'] or d['doc_no'], doc_id, c.user['id'], d['total'], d['location_id'])
         cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount,account_id)
                        SELECT %s,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount,account_id FROM document_line WHERE document_id=%s""", (n['id'], doc_id))
         engine.audit(cur, c.cid, c.user['id'], 'document', n['id'], 'create', {'doc_no': no, 'from': d['doc_no']})
@@ -1389,6 +1500,7 @@ def _shift_summary(cur, shift):
     if shift['closed_at']: out['difference'] = r2(D(shift['counted_cash']) - D(shift['expected_cash']))
     out['cashier'] = one(cur, "SELECT full_name FROM app_user WHERE id=%s", shift['user_id'])['full_name']
     out['company'] = one(cur, "SELECT name FROM company WHERE id=%s", shift['company_id'])['name']
+    out['location'] = (one(cur, "SELECT name FROM stock_location WHERE id=%s", shift['location_id']) or {}).get('name')
     return out
 
 
@@ -1397,13 +1509,16 @@ def pos_shift(c: Ctx = Depends(pos_ctx)):
     """The signed-in cashier's open counter with running totals, or null when the counter is closed."""
     with tx() as cur:
         s = _open_shift(cur, c)
-        return {'shift': _shift_summary(cur, s) if s else None,
+        engine.default_location(cur, c.cid)
+        places = all_(cur, "SELECT id, name FROM stock_location WHERE company_id=%s AND active ORDER BY is_till DESC, is_default DESC, upper(name)", c.cid)
+        return {'shift': _shift_summary(cur, s) if s else None, 'locations': places,        # the till's own place first
                 'default_float': one(cur, "SELECT pos_default_float f FROM company WHERE id=%s", c.cid)['f']}
 
 
 class ShiftOpen(BaseModel):
     opening_float: float = 0
     save_default: bool = False
+    location_id: Optional[int] = None        # the stock this counter sells from (none = the till's usual place)
 
 
 @app.post('/api/pos/shift/open')
@@ -1411,9 +1526,11 @@ def pos_shift_open(b: ShiftOpen, c: Ctx = Depends(pos_ctx)):
     if b.opening_float < 0: raise Rule('The opening balance cannot be negative.')
     with tx() as cur:
         if _open_shift(cur, c): raise Rule('Your counter is already open. Close it first.')
+        loc = b.location_id or (one(cur, "SELECT id FROM stock_location WHERE company_id=%s AND is_till", c.cid) or {}).get('id') or engine.default_location(cur, c.cid)
+        if not one(cur, "SELECT 1 FROM stock_location WHERE id=%s AND company_id=%s AND active FOR SHARE", loc, c.cid): raise Rule('That stock location is not available. Choose another.')
         n = one(cur, "SELECT count(*)+1 n FROM pos_shift WHERE company_id=%s", c.cid)['n']
-        s = one(cur, "INSERT INTO pos_shift(company_id,user_id,shift_no,opening_float) VALUES (%s,%s,%s,%s) RETURNING *",
-                c.cid, c.user['id'], f"C1-{datetime.date.today().isoformat()}-{n:03d}", r2(b.opening_float))
+        s = one(cur, "INSERT INTO pos_shift(company_id,user_id,shift_no,opening_float,location_id) VALUES (%s,%s,%s,%s,%s) RETURNING *",
+                c.cid, c.user['id'], f"C1-{datetime.date.today().isoformat()}-{n:03d}", r2(b.opening_float), loc)
         if b.save_default: cur.execute("UPDATE company SET pos_default_float=%s WHERE id=%s", (r2(b.opening_float), c.cid))
         engine.audit(cur, c.cid, c.user['id'], 'pos_shift', s['id'], 'open', {'float': str(b.opening_float)})
         return {'shift': _shift_summary(cur, s)}
@@ -1543,10 +1660,10 @@ def pos_sale(b: PosSale, c: Ctx = Depends(pos_ctx)):
         if cash_part and tendered < cash_part: raise Rule(f'Cash given ({tendered}) is less than the cash due ({cash_part}).')
         first = types[b.payments[0].paytype_id]
         no = engine.next_no(cur, c.cid, 'CS')
-        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,bank_account_id,description,reference,created_by,pay_method,tendered,shift_id)
-                        VALUES (%s,'CS',%s,current_date,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
+        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,customer_id,bank_account_id,description,reference,created_by,pay_method,tendered,shift_id,location_id)
+                        VALUES (%s,'CS',%s,current_date,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id""",
                 c.cid, no, b.customer_id, first['account_id'], f"POS sale ({shift['shift_no']})", b.payments[0].reference, c.user['id'],
-                ' + '.join(types[p.paytype_id]['name'] for p in b.payments), tendered, shift['id'])
+                ' + '.join(types[p.paytype_id]['name'] for p in b.payments), tendered, shift['id'], shift['location_id'])
         for i, (it, uom, rate, price, l, amt) in enumerate(priced):
             cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate,unit_price,discount,amount)
                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""", (d['id'], i + 1, it['id'], it['description'], l.qty, uom, rate, price, l.discount, amt))
@@ -2387,7 +2504,7 @@ def save_opening_balances(b: OBIn, c: Ctx = Depends(company)):
             new_stock = {l.id: (D(str(l.qty)), r2(D(str(l.qty)) * D(str(l.unit_cost)))) for l in b.items if l.qty or l.unit_cost}
             changed = any(cur_stock.get(k, (D(0), D(0))) != v for k, v in new_stock.items() if v[0]) or any(k not in new_stock and v[0] for k, v in cur_stock.items())
             if changed:
-                if not stock_editable: raise Rule('Opening stock can no longer change: items have been bought, sold or adjusted since. Use a stock adjustment instead.')
+                if not stock_editable: raise Rule('Opening stock can no longer change: items have been bought, sold, moved or adjusted since. Use a stock adjustment instead.')
                 for l in b.items:
                     if l.qty < 0 or l.unit_cost < 0: raise Rule('Opening quantities and costs can\'t be negative.')
                     if l.qty and not one(cur, "SELECT 1 FROM item WHERE id=%s AND company_id=%s", l.id, c.cid): raise Rule('That item belongs to another company.')
@@ -2478,6 +2595,7 @@ REPORTS = {
     'balance-sheet': (reports.balance_sheet, 'accounting'), 'ageing': (reports.ageing, 'accounting'), 'supplier-statement': (reports.supplier_statement, 'accounting'),
     'customer-statement': (reports.customer_statement, 'receipts'), 'sales-by-item': (reports.sales_by_item, 'reports_sales'),
     'sales-by-customer': (reports.sales_by_customer, 'reports_sales'), 'stock-value': (reports.stock_value, 'reports_stock'), 'low-stock': (reports.low_stock, 'stock_view'),
+    'stock-by-location': (reports.stock_by_location, 'reports_stock'),
 }
 
 
@@ -2494,7 +2612,25 @@ def _report_options(q):
     if q.get('party_id'):
         if not re.fullmatch('[0-9]{1,9}', q['party_id']): raise Rule('Choose a customer or supplier.')
         out['party_id'] = int(q['party_id'])
+    if q.get('location_id'):
+        if not re.fullmatch('[0-9]{1,9}', q['location_id']): raise Rule('Choose a stock location.')
+        out['location_id'] = int(q['location_id'])
+    if q.get('category'): out['category'] = q['category'][:60]
     return out
+
+
+@app.get('/api/reports/stock-by-location/xlsx')
+def stock_by_location_file(request: Request, c: Ctx = Depends(ctx)):
+    """The stock-by-location report as an Excel workbook, with the same choices as on screen."""
+    import packfiles
+    c.need('reports_stock'); limit('file', c.user['id'], 20, 10)
+    scope = _scope(c, request.query_params.get('company'))
+    with tx() as cur:
+        d = reports.stock_by_location(cur, scope, **_report_options(request.query_params))
+        names = [r['name'] for r in all_(cur, "SELECT name FROM company WHERE id = ANY(%s) ORDER BY id", scope)]
+    data = packfiles.report_xlsx(' + '.join(names), reports.stock_by_location_sheet(d))
+    return Response(data, media_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                    headers={'Content-Disposition': f'attachment; filename="Stock by location {d["as_at"]}.xlsx"', 'Cache-Control': 'no-store'})
 
 
 @app.get('/api/reports/{name}')

@@ -163,6 +163,26 @@ def expenses(cur, code):
         day += datetime.timedelta(days=1)
 
 
+def locations(cur, code):
+    """A shop and a van besides the main store, with part of the stock moved there, so stock can be shown per place. The till sells from the shop."""
+    cid = one(cur, "SELECT id FROM company WHERE code=%s", code)['id']
+    owner = one(cur, "SELECT id FROM app_user WHERE username='owner'")['id']
+    main = engine.default_location(cur, cid)
+    cur.execute("UPDATE stock_location SET name='Main store' WHERE id=%s", (main,))
+    day = one(cur, "SELECT max(doc_date) d FROM document WHERE company_id=%s", cid)['d']
+    stock = all_(cur, """SELECT i.id, i.base_uom, floor(least(sum(m.qty), i.qty_on_hand)) q FROM item i JOIN stock_move m ON m.item_id=i.id
+                          WHERE i.company_id=%s GROUP BY i.id ORDER BY i.code""", cid)
+    for name, is_till, every, share in (('Shop', True, 1, Decimal('0.25')), ('Delivery van', False, 3, Decimal('0.05'))):
+        to = one(cur, "INSERT INTO stock_location(company_id,name,is_till) VALUES (%s,%s,%s) RETURNING id", cid, name, is_till)['id']
+        lines = [(s, int(s['q'] * share)) for s in stock[::every] if int(s['q'] * share) > 0]
+        d = one(cur, """INSERT INTO document(company_id,doc_type,doc_no,doc_date,location_id,to_location_id,description,reference,created_by)
+                        VALUES (%s,'ST',%s,%s,%s,%s,%s,'DEMO',%s) RETURNING id""", cid, engine.next_no(cur, cid, 'ST'), day, main, to, f'Stock for the {name.lower()} (sample)', owner)['id']
+        for i, (s, q) in enumerate(lines, 1):
+            cur.execute("""INSERT INTO document_line(document_id,seq,item_id,description,qty,uom,uom_rate)
+                           VALUES (%s,%s,%s,(SELECT description FROM item WHERE id=%s),%s,%s,1)""", (d, i, s['id'], s['id'], q, s['base_uom']))
+        engine.post(cur, d, owner)
+
+
 if __name__ == '__main__':
     empty = '--empty' in sys.argv
     if '--yes' not in sys.argv:
@@ -176,6 +196,7 @@ if __name__ == '__main__':
         with tx() as cur:
             seed_demo.seed_company(cur, code)
             expenses(cur, code)
+            locations(cur, code)
     print('Sample data ready: 2 companies,', sum(len(v) for v in CUSTOMERS.values()) + 1, 'customers,', len(CATALOGUE), 'products each, 3 months of activity.')
     print('\nLogins. Write these down: the passwords are not shown again.')
     for u, pw in logins: print(f'  {u:10} {pw}')

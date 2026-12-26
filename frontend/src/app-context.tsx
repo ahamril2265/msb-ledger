@@ -58,7 +58,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 export const DOC_NAMES: Record<string, string> = {
   QT: 'Quotation', SO: 'Sales Order', DO: 'Delivery Order', IV: 'Invoice', CS: 'Cash Sale', CN: 'Credit Note', DN: 'Debit Note',
   PO: 'Purchase Order', GR: 'Goods Received', PI: 'Purchase Invoice', OR: 'Customer Receipt', PV: 'Supplier Payment',
-  JE: 'Journal Entry', TR: 'Bank Transfer', AJ: 'Stock Adjustment', OB: 'Opening Balance', TI: 'Stock Transfer In',
+  JE: 'Journal Entry', TR: 'Bank Transfer', AJ: 'Stock Adjustment', OB: 'Opening Balance', TI: 'Stock In from Sister Company', ST: 'Stock Transfer',
 }
 export const CUSTOMER_DOCS = ['QT', 'SO', 'DO', 'IV', 'CS', 'CN', 'DN', 'OR']
 export const SUPPLIER_DOCS = ['PO', 'GR', 'PI', 'PV']
