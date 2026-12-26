@@ -119,8 +119,8 @@ async def security_headers(request: Request, call_next):
     response = await call_next(request)
     for k, v in SECURITY_HEADERS.items():
         response.headers.setdefault(k, v)
-    if request.url.path.startswith('/api/'):
-        response.headers.setdefault('Cache-Control', 'no-store')        # business data never sits in a browser or proxy cache
+    if request.url.path.startswith(('/api/', '/assets/')):
+        response.headers.setdefault('Cache-Control', 'no-store')        # business data (and "no such file") never sits in a browser or proxy cache
     return response
 
 
@@ -2666,8 +2666,18 @@ def report(name: str, request: Request, c: Ctx = Depends(ctx)):
 
 # ---------------- web app ----------------
 DIST = os.path.join(os.path.dirname(__file__), '..', 'frontend', 'dist')
+class BuiltFiles(StaticFiles):
+    """The scripts and styles. A build puts a fingerprint of the content in each name, so a copy never goes out of date: browsers keep it
+    (max-age), and so does Vercel's network (s-maxage; without it every visitor's download comes from this app, and some of them hang
+    when several people open the page at once)."""
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        if r.status_code in (200, 304): r.headers['Cache-Control'] = 'public, max-age=31536000, s-maxage=31536000, immutable'
+        return r
+
+
 if os.path.isdir(DIST):
-    app.mount('/assets', StaticFiles(directory=os.path.join(DIST, 'assets')), name='assets')
+    app.mount('/assets', BuiltFiles(directory=os.path.join(DIST, 'assets')), name='assets')
 
     _ROOT = os.path.realpath(DIST)
 
@@ -2678,7 +2688,7 @@ if os.path.isdir(DIST):
         f = os.path.realpath(os.path.join(DIST, path))
         ok_file = path and f.startswith(_ROOT + os.sep) and os.path.isfile(f)
         if ok_file and not f.endswith('index.html'):
-            return FileResponse(f)                       # hashed assets: safe to cache
+            return FileResponse(f)                       # icons: their names never change, so browsers check for a new one each time
         # The page shell names the current script files, so browsers must never keep an old copy. Sent without ETag or
         # Last-Modified: Vercel gives every deployed file the same date, and the shell's size rarely changes, so a
         # date+size validator would answer "not modified" after a deployment and leave browsers on a page whose scripts are gone.

@@ -1,6 +1,6 @@
 """First-run checks on a scratch, completely empty database (created and dropped by this script).
 Run:  python test_first_run.py"""
-import os, subprocess, sys
+import os, re, subprocess, sys
 PG = os.environ.get('MSB_PG_BIN', r'C:\Program Files\PostgreSQL\18\bin')
 DB = 'msb_first_run_check'
 BASE = 'host=localhost port=5434 user=msb'
@@ -249,6 +249,14 @@ try:
         check(f'protection headers on {path}', "frame-ancestors 'none'" in hd.get('content-security-policy', '') and hd.get('x-frame-options') == 'DENY'
               and hd.get('x-content-type-options') == 'nosniff' and hd.get('referrer-policy'), dict(hd))
     check('API answers are never cached', c.get('/api/setup/status').headers.get('cache-control') == 'no-store')
+    page = c.get('/admin'); built = re.findall(r'/assets/[^"]+', page.text); cc = lambda r: r.headers.get('cache-control', '')
+    check('the page itself is never cached, so it always names the current scripts', 'no-store' in cc(page) and len(built) >= 2, cc(page))
+    rs = [c.get(u) for u in built]
+    check('scripts and styles may be kept by browsers and by Vercel', all(r.status_code == 200 and {'public', 'immutable', 's-maxage=31536000', 'max-age=31536000'} <= set(cc(r).split(', ')) for r in rs), [cc(r) for r in rs])
+    check('...they set no cookie, which would stop that', not any('set-cookie' in r.headers for r in rs))
+    check('...they have a fingerprint in their name', all(re.search(r'-[\w-]{8}\.(js|css)$', u) for u in built), built)
+    r = c.get(built[0], headers={'If-None-Match': rs[0].headers['etag']}); check('...an unchanged one is not sent again', r.status_code == 304 and 'immutable' in cc(r), (r.status_code, cc(r)))
+    r = c.get('/assets/index-GONE1234.js'); check('...a missing one is not remembered as missing', r.status_code == 404 and cc(r) == 'no-store', (r.status_code, cc(r)))
     passed = sum(1 for _, ok, _ in R if ok)
     for n, ok, d in R: print(f"  {'PASS' if ok else 'FAIL'}  {n}" + (f"\n        -> {d}" if not ok else ''))
     print(f'\n{passed}/{len(R)} passed, {len(R) - passed} failed')
