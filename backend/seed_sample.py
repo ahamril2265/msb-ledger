@@ -139,6 +139,7 @@ def build(cur, with_companies=True):
             seq += 1
             cur.execute("INSERT INTO document_line(document_id,seq,item_id,qty,uom_rate,unit_cost,description) VALUES (%s,%s,%s,%s,1,%s,'Opening stock')", (doc, seq, iid, q, c))
         engine.post(cur, doc)
+    migrate.one_owner(cur)
     return made
 
 

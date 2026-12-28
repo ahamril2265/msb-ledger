@@ -10,7 +10,6 @@ import {
 } from '@tabler/icons-react'
 import { api, ok, MIN_PASSWORD, PASSWORD_HINT } from '../api'
 import ThemeToggle from '../components/ThemeToggle'
-import { CodeInput } from '../components/TwoStep'
 import LoginSheet, { type NewLogin } from '../components/LoginSheet'
 import { useApp } from '../app-context'
 
@@ -32,7 +31,7 @@ const blank = {
   accounting_method: 'accrual', posting_method: 'real_time',
   fiscal_year_start: 1, fy_year: thisYear, first_month: new Date().getMonth() + 1, first_year: thisYear, lock_before_first_period: true,
   currency_symbol: 'B$', cust_terms_days: 30, cust_credit_limit: 5000, supp_terms_days: 30,
-  owner_full_name: '', owner_username: 'owner', owner_password: '', owner_password2: '', owner_code: '', staff_logins: false,
+  owner_full_name: '', owner_username: '', owner_password: '', owner_password2: '', staff_logins: false,
 }
 type Form = typeof blank
 
@@ -56,17 +55,17 @@ function Page({ icon: Icon, title, intro, children }: { icon: any; title: string
   )
 }
 
-/** firstRun: a brand-new system with no logins yet. The wizard runs before sign-in and creates the owner's login at the end.
- *  ownerSignIn: started from the start screen while signed out; the last step asks an existing owner to sign in to create it. */
-export default function CompanySetup({ firstRun = false, ownerSignIn = false, onSignedIn, onBack }: { firstRun?: boolean; ownerSignIn?: boolean; onSignedIn?: () => void; onBack?: () => void }) {
+/** newOwner: started from the start screen, signed out. The wizard creates the company together with a new login for its owner, and
+ *  signs them in. Otherwise a signed-in owner is setting up a company of their own, and no login is asked for. */
+export default function CompanySetup({ newOwner = false, onBack }: { newOwner?: boolean; onBack?: () => void }) {
   const nav = useNavigate(); const { me, reload, setCompanyId } = useApp()
   const [opt, setOpt] = useState<Options | null>(null)
-  const [f, setF] = useState<Form>(ownerSignIn ? { ...blank, owner_username: '' } : blank); const [step, setStep] = useState(0); const [busy, setBusy] = useState(false)
+  const [f, setF] = useState<Form>(blank); const [step, setStep] = useState(0); const [busy, setBusy] = useState(false)
   const [err, setErr] = useState(''); const [preview, setPreview] = useState<string | null>(null)
   const [done, setDone] = useState<{ id: number; code: string; accounts: number; staff?: NewLogin[] } | null>(null)
   const set = (patch: Partial<Form>) => { setF(x => ({ ...x, ...patch })); setErr('') }
   useEffect(() => { api<Options>('/setup/options').then(o => { setOpt(o); if (o.companies[0]) set({ copy_from: o.companies[0].id }) }) }, [])
-  const [first] = useState(firstRun || (!ownerSignIn && !me?.companies.length))
+  const [first] = useState(newOwner || !me?.companies.length)
   const tpl = opt?.templates.find(t => t.key === f.industry)
   const firstPeriod = `${f.first_year}-${String(f.first_month).padStart(2, '0')}-01`
   const fyEnd = MONTHS[(f.fiscal_year_start + 10) % 12]
@@ -78,35 +77,25 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
     () => '', () => '',
     () => '',
     () => !f.currency_symbol.trim() ? 'Enter a currency symbol, for example B$.' : '',
-    ...(firstRun ? [() => !/^[a-z0-9._-]{3,30}$/.test(f.owner_username.trim().toLowerCase()) ? 'Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.'
+    ...(newOwner ? [() => !/^[a-z0-9._-]{3,30}$/.test(f.owner_username.trim().toLowerCase()) ? 'Username: 3 to 30 letters, digits, dots, dashes or underscores, no spaces.'
       : f.owner_password.length < MIN_PASSWORD ? 'Password: at least 12 characters.' : f.owner_password !== f.owner_password2 ? 'The two passwords are different.' : ''] : []),
-    ...(ownerSignIn ? [() => !f.owner_username.trim() || !f.owner_password ? "Enter the owner's username and password." : ''] : []),
   ]
   const next = () => { const e = checks[step]?.() || ''; if (e) return setErr(e); setErr(''); setStep(s => s + 1) }
   const create = async () => {
     setBusy(true)
     try {
-      const { fy_year, first_month, first_year, owner_password2, owner_full_name, owner_username, owner_password, owner_code, staff_logins, ...company } = f
+      const { fy_year, first_month, first_year, owner_password2, owner_full_name, owner_username, owner_password, staff_logins, ...company } = f
       const body = { ...company, first_period: firstPeriod, copy_from: f.chart_method === 'copy' ? f.copy_from : null }
-      if (firstRun) {
-        const r = await api<{ id: number; code: string; accounts: number; staff: NewLogin[] }>('/setup/first',
-          { body: { ...body, owner_full_name, owner_username: owner_username.trim().toLowerCase(), owner_password, staff_logins } })
-        await reload()                                     // signed in as the new owner
-        setDone(r)
-      } else if (ownerSignIn) {
-        const r = await api<{ id: number; code: string; accounts: number }>('/start/create',
-          { body: { ...body, owner_username: owner_username.trim().toLowerCase(), owner_password, owner_code }, quiet: true }).catch(e => { setErr(e.message); throw e })
-        setDone(r)
-      } else {
-        setDone(await api<{ id: number; code: string; accounts: number }>('/companies', { body }))
-      }
+      // the start screen has no messages of its own, so a problem (a username already taken, say) shows in the box under the page
+      setDone(await api<{ id: number; code: string; accounts: number; staff?: NewLogin[] }>(newOwner ? '/start/create' : '/companies',
+        { body: newOwner ? { ...body, owner_full_name, owner_username: owner_username.trim().toLowerCase(), owner_password, staff_logins } : body, quiet: true }))
       ok(`${f.name} is set up`)
-    } catch { /* shown already: the error box (owner sign-in) or a notification */ } finally { setBusy(false) }
+    } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }
   const open = async () => {
     setCompanyId(String(done!.id))
-    if (ownerSignIn) { window.location.href = '/admin/'; return }
-    await reload(); onSignedIn?.(); nav('/')
+    if (newOwner) { window.location.href = '/admin/'; return }          // signed in as the new owner: start afresh
+    await reload(); nav('/')
   }
 
   const accounts = useMemo(() => f.chart_method === 'industry' ? tpl?.accounts : f.chart_method === 'build' ? opt?.essential.map(a => ({ ...a, essential: true })) : null, [f.chart_method, tpl, opt])
@@ -116,7 +105,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
     <Paper withBorder radius="md" p="xl" maw={760} mx="auto" mt="lg">
       <Group mb="md"><ThemeIcon color="teal" size={48} radius="xl"><IconCheck size={28} /></ThemeIcon><div><Title order={3}>{f.name} is ready</Title>
         <Text c="dimmed">Company code {done.code} · {done.accounts} accounts in the chart</Text></div></Group>
-      {firstRun && <Alert color="teal" variant="light" mb="md">You're signed in as <b>{f.owner_username.trim().toLowerCase()}</b>. Use this username and your password on the Office sign-in page from now on.</Alert>}
+      {newOwner && <Alert color="teal" variant="light" mb="md">You're signed in as <b>{f.owner_username.trim().toLowerCase()}</b>. From now on, choose this company on the Office start screen and sign in with this username and your password.</Alert>}
       {!!done.staff?.length && <Paper withBorder p="md" radius="md" mb="md"><Text fw={600} mb="xs">Staff logins</Text><LoginSheet logins={done.staff} /></Paper>}
       <Text fw={600} mb="xs">What to do next</Text>
       <List spacing="xs" mb="lg">
@@ -140,8 +129,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
           <List.Item>Your posting method</List.Item>
           <List.Item>Your accounting periods (financial year)</List.Item>
           <List.Item>Defaults for customers, suppliers, stock and currency</List.Item>
-          {firstRun && <List.Item>Your owner login (username and password)</List.Item>}
-          {ownerSignIn && <List.Item>At the end, the owner signs in to create it</List.Item>}
+          {newOwner && <List.Item>A login for this company's owner (username and password)</List.Item>}
         </List>
         <Text size="sm" c="dimmed">You can change the company details and defaults later under Settings. Nothing is created until you click Finish.</Text>
       </Page>) },
@@ -237,24 +225,15 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
             <Text size="sm" c="dimmed" mt={4}>For example B$, BND or RM.</Text></Paper>
         </SimpleGrid>
       </Page>) },
-    ...(firstRun ? [{ label: 'Your login', page: (
-      <Page icon={IconUserShield} title="Your owner login" intro="You'll use this to sign in from now on, ideally together with a code from an authenticator app on your phone (offered right after this). The owner can see and change everything, approve orders and set up more companies.">
+    ...(newOwner ? [{ label: 'Your login', page: (
+      <Page icon={IconUserShield} title="Your owner login" intro="Choose a new username and password for the owner of this company. You'll sign in with them from now on, ideally together with a code from an authenticator app on your phone (offered right after this). Each company has one owner, who can see and change everything in it and create logins for the staff.">
         <Stack maw={420}>
           <TextInput label="Your name" placeholder="Business Owner" value={f.owner_full_name} onChange={e => set({ owner_full_name: e.currentTarget.value })} />
           <TextInput label="Username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" description="No spaces. Not case sensitive." />
           <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="new-password" description={PASSWORD_HINT} />
           <PasswordInput label="Confirm password" required value={f.owner_password2} onChange={e => set({ owner_password2: e.currentTarget.value })} autoComplete="new-password" />
           <Checkbox checked={f.staff_logins} onChange={e => set({ staff_logins: e.currentTarget.checked })} label="Also create a login for each staff role"
-            description="books, counter, store (office), ali and siti (field sales), till1 (POS till). Each gets its own temporary password, shown once when setup finishes; it works for 24 hours and they choose their own at the first sign-in." />
-        </Stack>
-      </Page>) }] : []),
-    ...(ownerSignIn ? [{ label: 'Owner sign-in', page: (
-      <Page icon={IconUserShield} title="Owner sign-in" intro="Only the owner can create a company. Sign in to create it; you'll stay signed in afterwards.">
-        <Stack maw={420}>
-          <TextInput label="Owner username" required value={f.owner_username} onChange={e => set({ owner_username: e.currentTarget.value })} autoComplete="username" />
-          <PasswordInput label="Password" required value={f.owner_password} onChange={e => set({ owner_password: e.currentTarget.value })} autoComplete="current-password" />
-          <CodeInput value={f.owner_code} onChange={v => set({ owner_code: v })} />
-          <Text size="xs" c="dimmed">Leave the code empty if two-step sign-in is turned off for this login. The code changes every 30 seconds. If it has changed by the time you click Finish, come back to this step and type the new one.</Text>
+            description="books, counter, store (office), ali and siti (field sales), till1 (POS till), with a number added if another company already uses the name. Each gets its own temporary password, shown once when setup finishes; it works for 24 hours and they choose their own at the first sign-in." />
         </Stack>
       </Page>) }] : []),
     { label: 'Finish', page: (
@@ -273,8 +252,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
             ['Customer defaults', `${f.cust_terms_days} days, credit limit ${f.currency_symbol} ${Number(f.cust_credit_limit).toLocaleString()}`],
             ['Supplier defaults', `${f.supp_terms_days} days`],
             ['Stock costing', 'Weighted average'],
-            ...(ownerSignIn ? [['Created by', f.owner_username.trim().toLowerCase()]] : []),
-            ...(firstRun ? [['Owner login', `${f.owner_username.trim().toLowerCase()}${f.staff_logins ? ' + a login for each staff role' : ''}`]] : []),
+            ...(newOwner ? [['Owner login', `${f.owner_username.trim().toLowerCase()}${f.staff_logins ? ' + a login for each staff role' : ''}`]] : []),
           ].map(([k, v]) => <Table.Tr key={k}><Table.Td w={180}><Text size="sm" c="dimmed">{k}</Text></Table.Td><Table.Td><Text size="sm">{v}</Text></Table.Td></Table.Tr>)}
         </Table.Tbody></Table>
       </Page>) },
@@ -283,7 +261,7 @@ export default function CompanySetup({ firstRun = false, ownerSignIn = false, on
   return (
     <Stack maw={1000} mx="auto">
       {onBack && <Button variant="subtle" onClick={onBack} style={{ alignSelf: 'flex-start' }}>← Back to start</Button>}
-      <Group justify="space-between"><Title order={2}>New Company Setup</Title><Group gap="xs">{(firstRun || ownerSignIn) && <ThemeToggle />}{!first && !firstRun && !ownerSignIn && <Button variant="subtle" onClick={() => nav(-1)}>Cancel</Button>}</Group></Group>
+      <Group justify="space-between"><Title order={2}>New Company Setup</Title><Group gap="xs">{newOwner && <ThemeToggle />}{!first && <Button variant="subtle" onClick={() => nav(-1)}>Cancel</Button>}</Group></Group>
       <Stepper active={step} onStepClick={i => i < step && setStep(i)} size="xs" allowNextStepsSelect={false} wrap>
         {steps.map(s => <Stepper.Step key={s.label} label={s.label} />)}
       </Stepper>

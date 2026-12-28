@@ -43,12 +43,12 @@ export default function App() {
   }, [])
   if (firstRun === null) return <Center h="100vh"><Loader /></Center>
   if (firstRun) return portal === 'admin'
-    ? <StartScreen codeNeeded={codeNeeded} onSignedIn={() => setFirstRun(false)} />
+    ? <StartScreen codeNeeded={codeNeeded} />
     : <Center h="100vh" p="md"><Stack align="center"><Text ta="center">MSB Ledger hasn't been set up yet. Open the Office page to set up the company and the owner login.</Text>
         <Button component="a" href="/admin">Go to the Office page</Button></Stack></Center>
   // the Office page opens on the Peachtree-style start screen; the other pages go straight to their sign-in
   if (me === undefined) return <Center h="100vh"><Loader /></Center>
-  if (!me) return portal === 'admin' ? <StartScreen setUp /> : <Routes><Route path="*" element={<Login />} /></Routes>
+  if (!me) return portal === 'admin' ? <StartScreen setUp codeNeeded={codeNeeded} /> : <Routes><Route path="*" element={<Login />} /></Routes>
   // a temporary password (or one that is too easy to guess) only lets you choose your own; the server refuses everything else
   if (me.password_change) return (
     <Center mih="100vh" p="md"><Paper withBorder radius="lg" p="xl" maw={460} w="100%"><Title order={3}>Choose your own password</Title>

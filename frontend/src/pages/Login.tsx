@@ -10,18 +10,16 @@ const INFO = {
   pos: { title: 'POS till', sub: 'Point of sale' },
 }
 
-/** Username + password form. onSignedIn gets the signed-in user; by default it opens the page's home. */
-export function SignInForm({ onSignedIn, check, submitLabel = 'Sign in' }: { onSignedIn?: (user: any) => void; check?: (user: any) => string; submitLabel?: string }) {
+/** Username + password form. companyId: the company they picked, which must be one this login belongs to. onSignedIn gets the signed-in user; by default it opens the page's home. */
+export function SignInForm({ onSignedIn, companyId, submitLabel = 'Sign in' }: { onSignedIn?: (user: any) => void; companyId?: number; submitLabel?: string }) {
   const portal = PORTAL ?? 'admin'
   const [u, setU] = useState(''); const [p, setP] = useState(''); const [busy, setBusy] = useState(false); const [err, setErr] = useState('')
   const [needCode, setNeedCode] = useState(false); const [code, setCode] = useState('')
   const submit = async (e: any) => {
     e.preventDefault(); setBusy(true); setErr('')
     try {
-      const r = await api('/login', { body: { username: u, password: p, portal, code: needCode ? code : null }, quiet: true })
+      const r = await api('/login', { body: { username: u, password: p, portal, code: needCode ? code : null, company_id: companyId ?? null }, quiet: true })
       if (r.mfa_required) { setNeedCode(true); return }          // password right; now the code from their phone
-      const problem = check?.(r.user)
-      if (problem) { setErr(problem); return }
       if (onSignedIn) onSignedIn(r.user); else window.location.href = '/' + portal + '/'
     } catch (e: any) { setErr(e.message) } finally { setBusy(false) }
   }

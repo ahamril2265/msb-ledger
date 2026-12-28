@@ -31,6 +31,7 @@ def main(reset):
             if one(cur, "INSERT INTO app_user(username,full_name,role,password_hash,must_change,password_expires) VALUES (%s,%s,%s,%s,true,now() + interval '24 hours') ON CONFLICT (username) DO NOTHING RETURNING id",
                    u, n, r, hash_password(pw)):
                 made.append((u, pw))
+        migrate.one_owner(cur)
     for code in ('ROCKWIN', 'MUSTAWA'):
         with tx() as cur:
             print(code, dict(importer.run(cur, code)))

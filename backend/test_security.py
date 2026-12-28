@@ -51,7 +51,7 @@ def other_sites():
 
 
 PUBLIC = {('get', '/api/setup/status'), ('get', '/api/setup/options'), ('get', '/api/start/companies'), ('post', '/api/start/create'), ('post', '/api/login'),
-          ('post', '/api/logout'), ('post', '/api/setup/unlock'), ('post', '/api/setup/first'), ('post', '/api/setup/restore'), ('post', '/api/setup/sample')}
+          ('post', '/api/logout'), ('post', '/api/setup/unlock'), ('post', '/api/setup/restore'), ('post', '/api/setup/sample')}
 
 
 def everything_needs_a_sign_in():
@@ -261,21 +261,6 @@ def odd_input_and_settings():
     check('only real reports can be asked for by name', set(rs.values()) == {404}, rs)
     rs = {n: c.get(f'/api/reports/{n}?cur=x&scope=1&party_id={cu}', headers=P).status_code for n in main.REPORTS}
     check('...every real one still works, and stray choices are ignored', len(rs) == 12 and set(rs.values()) == {200}, rs)
-    # L4: two owners remove each other at the same moment
-    kit.add_login(c, O, 'owner2', 'admin'); kit.enrol('owner2'); bad = []
-    for i in range(6):
-        with tx() as cur: cur.execute("UPDATE app_user SET role='admin', active=true WHERE username IN ('owner','owner2')"); cur.execute("DELETE FROM login_attempt")
-        h = {u: kit.sign_in(c, u) for u in ('owner', 'owner2')}; ids = {u: c.get('/api/me', headers=h[u]).json()['user']['id'] for u in h}
-        gate = threading.Barrier(2)
-        def drop(a, b): gate.wait(); return c.__class__(main.app, headers=dict(c.headers)).put(f'/api/users/{ids[b]}', headers=h[a], json={'full_name': b, 'role': 'sales' if i % 2 else 'admin', 'active': bool(i % 2)}).status_code
-        with ThreadPoolExecutor(2) as ex: s = sorted(ex.map(drop, ('owner', 'owner2'), ('owner2', 'owner')))
-        with tx() as cur: n = one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active")['n']
-        if n != 1 or s[0] != 200 or s[1] not in (400, 401, 403): bad.append((n, s))
-    check('two owners removing each other at once: one wins, one owner is left', not bad, bad)
-    with tx() as cur:
-        cur.execute("UPDATE app_user SET role='admin', active=true, full_name='Business Owner' WHERE username='owner'"); cur.execute("DELETE FROM login_attempt")
-        cur.execute("UPDATE app_user SET role='store', active=false WHERE username='owner2'")
-    O.update(kit.sign_in(c, 'owner'))
     # L6
     ok = 'k3Jd8Qm2Zx7Pf5Rt9Wb4Vn6Hc1Lg0Sy_'
     f = lambda s, v=True, d='x': len(main.settings_problems(s, v, d))
@@ -300,17 +285,17 @@ def two_step():
     k = b'12345678901234567890'
     check('codes match the RFC 6238 test values', [mfa.code_at(k, t // 30, 8) for t in (59, 1111111109, 1234567890, 20000000000)] == ['94287082', '07081804', '89005924', '65353130'])
     con = lambda: c.post('/api/me/confirm', headers=O, json={'password': kit.PW, 'code': kit.code('owner')})
-    con()
-    r = kit.add_login(c, O, 'second', 'admin', 'Second Owner')
-    check('a second owner login is made', r.status_code == 200, r.text)
+    con(); OWN = 'violet kettle marching 9'
+    r = c.post('/api/start/create', json={'name': 'Second Co', 'owner_username': 'second', 'owner_full_name': 'Second Owner', 'owner_password': OWN}); kit.set_passwords('second')
+    check('another company with its own owner is made', r.status_code == 200, r.text)
     # an owner without it can do nothing but set it up
     r = c.post('/api/login', json={'username': 'second', 'password': kit.PW}); h = kit.bearer(kit.token(r))
     m = c.get('/api/me', headers=h).json()
     check('a new owner is told to set it up and sees no business data', m['mfa']['setup_needed'] and not m['companies'] and not m['permissions'], m)
     rs = {x: c.get(x, headers=h).status_code for x in ('/api/users', '/api/reports/dashboard', '/api/customers', '/api/admin/backup')}
     check('...and every other request is refused', set(rs.values()) == {403}, rs)
-    r = c.post('/api/start/create', json={'name': 'No Code Co', 'owner_username': 'second', 'owner_password': kit.PW})
-    check('...including creating a company from the start screen', r.status_code == 403, r.text)
+    r = c.post('/api/companies', headers=h, json={'name': 'No Code Co'})
+    check('...including adding another company', r.status_code == 403, r.text)
     st = c.post('/api/me/mfa/start', headers=h, json={}); sec = st.json()
     import base64; key = base64.b32decode(sec['secret']); now = lambda: int(time.time() // 30)
     check('setup gives a key and a QR code', st.status_code == 200 and len(key) == 20 and sec['qr']['size'] > 20)
@@ -351,11 +336,7 @@ def two_step():
     with tx() as cur: cur.execute("UPDATE user_session SET confirmed_until=NULL")
     uid = {u['username']: u['id'] for u in c.get('/api/users', headers=O).json()['users']}
     acts = {'backup': ('get', '/api/admin/backup', None), 'restore': ('post', '/api/admin/restore', {}), 'reset': ('post', '/api/admin/reset', {'confirm': 'RESET'}),
-            'delete company': ('post', '/api/company/delete', {'confirm_name': 'x'}), 'reset two-step': ('post', f"/api/users/{uid['second']}/mfa-reset", None),
-            'new owner': ('post', '/api/users', {'username': 'third', 'full_name': 'T', 'role': 'admin'}),
-            'promote to owner': ('put', f"/api/users/{uid['store']}", {'full_name': 'S', 'role': 'admin', 'active': True}),
-            "another owner's password": ('put', f"/api/users/{uid['second']}", {'full_name': 'S', 'role': 'admin', 'active': True, 'reset_password': True}),
-            'demote an owner': ('put', f"/api/users/{uid['second']}", {'full_name': 'S', 'role': 'sales', 'active': True})}
+            'delete company': ('post', '/api/company/delete', {'confirm_name': 'x'}), 'reset two-step': ('post', f"/api/users/{uid['store']}/mfa-reset", None)}
     cid = str(c.get('/api/me', headers=O).json()['companies'][0]['id'])
     go = lambda n: c.request(acts[n][0], acts[n][1], headers={**O, 'X-Company': cid}, json=acts[n][2]).status_code
     rs = {n: go(n) for n in acts}
@@ -372,7 +353,7 @@ def two_step():
     key = base64.b32decode(c.post('/api/me/mfa/start', headers=b, json=j).json()['secret'])
     r = c.post('/api/me/mfa/enable', headers=b, json={'code': mfa.code_at(key, now())}); b = kit.bearer(kit.token(r))
     check('staff can turn it on', r.status_code == 200 and c.get('/api/me', headers=b).json()['mfa']['on'])
-    check('only the owner can reset it for someone', c.post(f"/api/users/{uid['second']}/mfa-reset", headers=b).status_code == 403)
+    check('only the owner can reset it for someone', c.post(f"/api/users/{uid['store']}/mfa-reset", headers=b).status_code == 403)
     check('turning it off needs a code', c.post('/api/me/mfa/disable', headers=b, json=j).status_code == 400)
     r = c.post(f"/api/users/{uid['books']}/mfa-reset", headers=O)
     check('the owner resets it: signed out everywhere, password alone works again', r.status_code == 200 and c.get('/api/me', headers=b).status_code == 401 and kit.token(c.post('/api/login', json={'username': 'books', **j})))
@@ -388,23 +369,20 @@ def two_step():
     good = kit.code('second'); r = off(password=kit.PW, code=good); m = c.get('/api/me', headers=s).json()
     check('an owner can turn it off, and is not told to set it up again', r == 200 and not m['mfa']['on'] and not m['mfa']['setup_needed'] and m['companies'], (r, m['mfa']))
     r = L(); s = kit.bearer(kit.token(r)); check('...then signs in with the password alone and can work', r.json().get('user') and c.get('/api/users', headers=s).status_code == 200, r.text)
-    check('the list of logins shows who chose to go without', {u['username']: (u['mfa_on'], u['mfa_waived']) for u in c.get('/api/users', headers=O).json()['users']}['second'] == (False, True))
+    check('the list of logins shows who chose to go without', {u['username']: (u['mfa_on'], u['mfa_waived']) for u in c.get('/api/users', headers=s).json()['users']}['second'] == (False, True))
     check('...only for that login', c.post('/api/login', json={'username': 'owner', **j}).json() == {'mfa_required': True})
     bkp = lambda: c.get('/api/admin/backup', headers=s)
     r = bkp(); check('whole-system actions still ask again, for the password', r.status_code == 428 and 'code' not in r.json()['detail'], r.text[:200])
     check('...a wrong one is refused', c.post('/api/me/confirm', headers=s, json={'password': 'nope'}).status_code == 400 and bkp().status_code == 428)
     check('...the right one is enough', c.post('/api/me/confirm', headers=s, json=j).status_code == 200 and bkp().status_code == 200)
-    name = c.get('/api/me', headers=O).json()['companies'][0]['name']
-    r = c.post('/api/start/create', json={'name': name, 'owner_username': 'second', 'owner_password': kit.PW})
-    check('creating a company from the start screen needs no code then (stopped here only by the duplicate name)', r.status_code == 400 and 'code' not in r.json()['detail'].lower().replace('company code', ''), r.text)
+    check('...and adding another company needs no code', c.post('/api/companies', headers=s, json={'name': 'Second Branch'}).status_code == 200)
     check('turning it on again needs the password', c.post('/api/me/mfa/start', headers=s, json={}).status_code == 400)
     key = base64.b32decode(c.post('/api/me/mfa/start', headers=s, json=j).json()['secret'])
     r = c.post('/api/me/mfa/enable', headers=s, json={'code': mfa.code_at(key, now())})
     check('...and then every sign-in asks for a code again', r.status_code == 200 and L().json() == {'mfa_required': True})
     s = kit.bearer(kit.token(L(code=kit.code('second')))); off(password=kit.PW, code=kit.code('second')); con()
-    role = lambda n, x: c.put(f'/api/users/{uid[n]}', headers=O, json={'full_name': n, 'role': x, 'active': True}).status_code
     needs = lambda n: c.get('/api/me', headers=kit.bearer(kit.token(c.post('/api/login', json={'username': n, **j})))).json()['mfa']['setup_needed']
-    check('someone who becomes an owner starts with it on, whatever they had before', [role('books', 'admin'), role('second', 'sales'), role('second', 'admin')] == [200] * 3 and needs('books') and needs('second'))
+    with tx() as cur: cur.execute("UPDATE app_user SET mfa_waived=false WHERE username='second'")
     # "Not now" on the owner's setup screen
     skip = lambda h_: c.post('/api/me/mfa/skip', headers=h_).status_code
     t = kit.bearer(kit.token(L())); check('the owner being asked sees nothing until they set it up or skip', c.get('/api/users', headers=t).status_code == 403)
@@ -412,10 +390,10 @@ def two_step():
     check('...it is remembered at the next sign-in, and backup still asks for the password', not needs('second') and c.get('/api/admin/backup', headers=t).status_code == 428)
     check('...it cannot be used to turn 2FA off, or by staff or strangers', [skip(O), skip(kit.sign_in(c, 'store')), skip({})] == [400, 400, 401]
           and c.post('/api/login', json={'username': 'owner', **j}).json() == {'mfa_required': True})
-    r = c.post('/api/users', headers=O, json={'username': 'fresh', 'full_name': 'Fresh Owner', 'role': 'admin'})
-    uid['fresh'] = r.json()['id']; t = kit.bearer(kit.token(c.post('/api/login', json={'username': 'fresh', 'password': r.json()['login']['password']})))
+    r = c.post('/api/users', headers=O, json={'username': 'fresh', 'full_name': 'Fresh', 'role': 'sales'})
+    t = kit.bearer(kit.token(c.post('/api/login', json={'username': 'fresh', 'password': r.json()['login']['password']})))
     check('...nor before a temporary password is changed', skip(t) == 403)
-    role('books', 'bookkeeper'); role('fresh', 'sales'); kit.enrol('second')
+    kit.enrol('second')
     with tx() as cur:
         log = {x['action'] for x in all_(cur, "SELECT DISTINCT action FROM audit_log WHERE action LIKE 'mfa%%'")}
         txt = str(all_(cur, "SELECT * FROM audit_log WHERE entity='user'"))
@@ -444,7 +422,7 @@ def old_sessions():
     check('a backup from another server makes the owner set it up again', c.get('/api/me', headers=h).json()['mfa']['setup_needed'])
     kit.enrol('owner'); O = kit.sign_in(c, 'owner'); old_owner = O
     check('reset works', c.post('/api/admin/reset', headers=O, json={'confirm': 'RESET'}).status_code == 200)
-    r = c.post('/api/setup/first', json={'name': 'New Owner Co', 'owner_username': 'newboss', 'owner_password': 'Different-lorry-9'})
+    r = c.post('/api/start/create', json={'name': 'New Owner Co', 'owner_username': 'newboss', 'owner_password': 'Different-lorry-9'})
     check('a new owner sets the system up', r.status_code == 200, r.text)
     check("the previous owner's session does not work on the new system", c.get('/api/me', headers=old_owner).status_code == 401)
 

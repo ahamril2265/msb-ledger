@@ -161,3 +161,21 @@ CREATE UNIQUE INDEX IF NOT EXISTS print_template_name ON print_template (company
 CREATE UNIQUE INDEX IF NOT EXISTS print_template_default ON print_template (company_id, kind) WHERE is_default;
 -- a final audit pack also keeps the company details and logo it was issued with
 ALTER TABLE audit_pack ADD COLUMN IF NOT EXISTS company_info jsonb;
+
+-- One owner per company. company.owner_id is that owner; app_user.owner_id is the owner a staff login works for (empty for owners
+-- themselves). People only ever reach the companies of their own owner. Runs once: before this, every login saw every company.
+DO $$
+DECLARE boss int;
+BEGIN
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema='public' AND table_name='company' AND column_name='owner_id') THEN RETURN; END IF;
+  ALTER TABLE app_user ADD COLUMN owner_id int REFERENCES app_user;
+  ALTER TABLE company ADD COLUMN owner_id int REFERENCES app_user;
+  SELECT id INTO boss FROM app_user WHERE role='admin' ORDER BY active DESC, id LIMIT 1;
+  IF EXISTS (SELECT 1 FROM company) THEN       -- further owners of the same companies carry on as bookkeepers
+    DELETE FROM user_session WHERE user_id IN (SELECT id FROM app_user WHERE role='admin' AND id<>boss);
+    UPDATE app_user SET role='bookkeeper', mfa_waived=false WHERE role='admin' AND id<>boss;
+  END IF;
+  UPDATE company SET owner_id=boss;
+  UPDATE app_user SET owner_id=boss WHERE role<>'admin';
+END $$;
+CREATE INDEX IF NOT EXISTS app_user_owner ON app_user (owner_id);

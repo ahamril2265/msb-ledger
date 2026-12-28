@@ -178,10 +178,10 @@ export function BankRec() {
   )
 }
 
-/** Owner only: download everything as one file, restore from such a file, or wipe the system back to first-time setup. */
+/** Owner only: download everything of theirs as one file, restore from such a file, or delete it all and start again. */
 function BackupReset() {
   const [busy, setBusy] = useState(''); const [file, setFile] = useState<any>(null); const [fileErr, setFileErr] = useState('')
-  const [resetOpen, setResetOpen] = useState(false); const [typed, setTyped] = useState('')
+  const [resetOpen, setResetOpen] = useState(false); const [typed, setTyped] = useState(''); const [renamed, setRenamed] = useState<Record<string, string> | null>(null)
   const download = async () => {
     setBusy('backup')
     try {
@@ -200,8 +200,8 @@ function BackupReset() {
   const restore = async () => {
     setBusy('restore')
     try {
-      await api('/admin/restore', { body: file.data })
-      window.location.href = '/admin/login?restored=1'
+      const r = await api<{ renamed: Record<string, string> }>('/admin/restore', { body: file.data })
+      if (Object.keys(r.renamed).length) { setFile(null); setRenamed(r.renamed) } else window.location.href = '/admin/login?restored=1'
     } finally { setBusy('') }
   }
   const reset = async () => {
@@ -212,7 +212,7 @@ function BackupReset() {
   return (
     <Paper withBorder radius="md" p="md">
       <Text fw={700} mb={4}>Backup & reset</Text>
-      <Text size="sm" c="dimmed" mb="md">A backup is one file with everything: all companies, documents, settings and logins. Keep it somewhere safe; it contains your business data.</Text>
+      <Text size="sm" c="dimmed" mb="md">A backup is one file with everything of yours: your companies, their documents and settings, and your staff's logins. Keep it somewhere safe; it contains your business data.</Text>
       <Grid>
         <Grid.Col span={{ base: 12, md: 4 }}>
           <Stack gap="xs" h="100%"><Text fw={600} size="sm">Download a backup</Text>
@@ -221,12 +221,12 @@ function BackupReset() {
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 4 }}>
           <Stack gap="xs" h="100%"><Text fw={600} size="sm">Restore from a backup</Text>
-            <Text size="sm" c="dimmed">Replaces everything here with the backup. Everyone signs in again afterwards.</Text>
+            <Text size="sm" c="dimmed">Replaces everything of yours with the backup. You and your staff sign in again afterwards.</Text>
             <FileInput mt="auto" placeholder="Choose backup file (.json)" accept="application/json,.json" leftSection={<IconDatabaseImport size={16} />} onChange={pick} error={fileErr || undefined} clearable /></Stack>
         </Grid.Col>
         <Grid.Col span={{ base: 12, md: 4 }}>
-          <Stack gap="xs" h="100%"><Text fw={600} size="sm">Reset the system</Text>
-            <Text size="sm" c="dimmed">Deletes everything, including all logins. The next visit starts the first-time company setup.</Text>
+          <Stack gap="xs" h="100%"><Text fw={600} size="sm">Start again</Text>
+            <Text size="sm" c="dimmed">Deletes your companies and logins, yours included. Companies with another owner stay.</Text>
             <Button mt="auto" color="red" variant="light" leftSection={<IconTrash size={16} />} onClick={() => { setTyped(''); setResetOpen(true) }}>Reset everything…</Button></Stack>
         </Grid.Col>
       </Grid>
@@ -240,15 +240,23 @@ function BackupReset() {
             <Table.Tr><Table.Td c="dimmed">Documents</Table.Td><Table.Td>{sm.documents}</Table.Td></Table.Tr>
             <Table.Tr><Table.Td c="dimmed">Logins</Table.Td><Table.Td>{sm.logins}</Table.Td></Table.Tr>
           </Table.Tbody></Table>
-          <Alert color="orange">Everything currently in MSB Ledger is replaced by this backup. Anything entered since it was made is lost. Download a backup of the current data first if you may need it.</Alert>
+          <Alert color="orange">All your companies and logins are replaced by this backup. Anything entered since it was made is lost. Download a backup of the current data first if you may need it.</Alert>
           <Group justify="space-between"><Button variant="subtle" onClick={download} loading={busy === 'backup'}>Back up current data first</Button>
             <Group><Button variant="default" onClick={() => setFile(null)}>Cancel</Button><Button color="orange" loading={busy === 'restore'} onClick={restore}>Restore</Button></Group></Group>
         </Stack>}
       </Modal>
 
+      <Modal opened={!!renamed} onClose={() => {}} withCloseButton={false} closeOnClickOutside={false} closeOnEscape={false} title="Backup restored">
+        <Stack>
+          <Text size="sm">Some usernames in the backup are already used by another company here, so they have changed. The passwords are the same as in the backup. Write these down:</Text>
+          <Table withRowBorders={false} verticalSpacing={2}><Table.Tbody>{Object.entries(renamed ?? {}).map(([was, now]) => <Table.Tr key={was}><Table.Td>{was}</Table.Td><Table.Td>is now <b>{now}</b></Table.Td></Table.Tr>)}</Table.Tbody></Table>
+          <Group justify="flex-end"><Button onClick={() => { window.location.href = '/admin/login?restored=1' }}>I've noted them, go to sign-in</Button></Group>
+        </Stack>
+      </Modal>
+
       <Modal opened={resetOpen} onClose={() => setResetOpen(false)} title="Reset everything?">
         <Stack>
-          <Alert color="red">This deletes <b>all companies, documents, stock, settings and logins</b>, including yours. It cannot be undone except by restoring a backup. The next visit starts the first-time setup.</Alert>
+          <Alert color="red">This deletes <b>all your companies, documents, stock, settings and logins</b>, including your own login. It cannot be undone except by restoring a backup. Companies with another owner are not touched.</Alert>
           <Button variant="light" leftSection={<IconDatabaseExport size={16} />} loading={busy === 'backup'} onClick={download}>Download a backup first</Button>
           <TextInput label="Type RESET to confirm" value={typed} onChange={e => setTyped(e.currentTarget.value)} autoComplete="off" />
           <Group justify="flex-end"><Button variant="default" onClick={() => setResetOpen(false)}>Cancel</Button>
@@ -275,7 +283,7 @@ function DeleteCompany() {
     <Paper withBorder radius="md" p="md" style={{ borderColor: 'var(--mantine-color-red-light-color)' }}>
       <Group justify="space-between" wrap="nowrap" align="flex-start">
         <div><Text fw={700}>Delete this company</Text>
-          <Text size="sm" c="dimmed">Removes {company!.name} with all its documents, customers, suppliers, items, stock and accounts. {others > 0 ? `Your other ${others === 1 ? 'company stays' : `${others} companies stay`}, and so do the logins.` : 'It is your only company: you will be taken to New Company Setup.'}</Text></div>
+          <Text size="sm" c="dimmed">Removes {company!.name} with all its documents, customers, suppliers, items, stock and accounts. {others > 0 ? `Your other ${others === 1 ? 'company stays' : `${others} companies stay`}, and so do the logins.` : 'It is your only company: you will be taken to New Company Setup. Your login and your staff\'s logins stay.'}</Text></div>
         <Button color="red" variant="light" leftSection={<IconTrash size={16} />} onClick={() => { setTyped(''); setOpen(true) }}>Delete…</Button>
       </Group>
       <Modal opened={open} onClose={() => setOpen(false)} title={`Delete ${company!.name}?`}>

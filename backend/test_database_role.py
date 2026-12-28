@@ -61,7 +61,7 @@ def run():
     check('backup, restore and reset stay on record, with who did it', [(x['username'], x['action']) for x in log] == [(None, 'load_sample'), ('owner', 'backup'), ('owner', 'restore'), ('owner', 'reset')], log)
     check('...with what was there', len(log[-1]['detail']['companies']) == len(cos) and log[-1]['detail']['documents'] > 0, log[-1])
     check('sign-in records survive too', n >= 2, n)
-    r = c.post('/api/setup/first', json={'name': 'Fresh Co', 'industry': 'retail', 'owner_username': 'boss', 'owner_password': 'violet kettle marching 9'})
+    r = c.post('/api/start/create', json={'name': 'Fresh Co', 'industry': 'retail', 'owner_username': 'boss', 'owner_password': 'violet kettle marching 9'})
     check('a new company can be set up afterwards, numbered from 1', r.status_code == 200 and r.json()['id'] == 1, r.text)
     # TLS
     v = db.tls('postgresql://u:p@db.example.com/x?sslmode=disable')

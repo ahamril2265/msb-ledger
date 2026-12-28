@@ -216,6 +216,7 @@ class Ctx:
         self.mfa_on, self.confirmed = mfa_on, confirmed   # confirmed: gave the password and a code in the last few minutes
         self.must_change = must_change                    # signed in with a temporary (or too weak) password: may only choose a new one
         self.role = user['role']
+        self.boss = user.pop('owner_id', None) or user['id']    # whose companies this login works in: a staff login's owner, or the owner themselves
 
     def can(self, perm):
         p = ROLES[self.role]
@@ -360,14 +361,14 @@ def verify_password(username, password, request: Request, code=None, ask_code=Tr
     return u
 
 
-def _password_problem(cur, password, username, full_name=''):
-    return passwords.problem(password, username, full_name, *[x['name'] for x in all_(cur, "SELECT name FROM company")])
+def _password_problem(cur, password, username, full_name, owner_id):
+    return passwords.problem(password, username, full_name, *[x['name'] for x in all_(cur, "SELECT name FROM company WHERE owner_id=%s", owner_id)])
 
 
 def _must_change(cur, u, password):
     """Temporary password, or an older one that today's rules wouldn't allow (only now, at sign-in, can that be seen)."""
     if u['must_change']: return True
-    if not _password_problem(cur, password, u['username'], u['full_name']): return False
+    if not _password_problem(cur, password, u['username'], u['full_name'], u['owner_id'] or u['id']): return False
     cur.execute("UPDATE app_user SET must_change=true WHERE id=%s", (u['id'],))
     return True
 
@@ -378,14 +379,14 @@ def signed_in(request: Request, x_company: Optional[str] = Header(None)) -> Ctx:
     token = request.cookies.get(_cookie(request, _portal(request))[0])
     if not token: raise HTTPException(401, 'Please sign in.')
     with tx() as cur:
-        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, u.mfa_on, u.mfa_waived, u.must_change, s.id AS sid, coalesce(s.confirmed_until > now(), false) AS confirmed FROM user_session s JOIN app_user u ON u.id=s.user_id
+        u = one(cur, """SELECT u.id, u.username, u.full_name, u.role, u.owner_id, u.mfa_on, u.mfa_waived, u.must_change, s.id AS sid, coalesce(s.confirmed_until > now(), false) AS confirmed FROM user_session s JOIN app_user u ON u.id=s.user_id
                          WHERE s.id=%s AND s.expires_at > now() AND u.active""", _sid(token))
         if not u: raise HTTPException(401, 'Please sign in.')
         sid, mfa_on, confirmed, must_change, waived = (u.pop(k) for k in ('sid', 'mfa_on', 'confirmed', 'must_change', 'mfa_waived'))
         cid = None
         if x_company and x_company != 'ALL':
             if not re.fullmatch('[0-9]{1,9}', x_company): raise HTTPException(400, 'Unknown company.')
-            c = one(cur, "SELECT id FROM company WHERE id=%s", int(x_company))
+            c = one(cur, "SELECT id FROM company WHERE id=%s AND owner_id=%s", int(x_company), u['owner_id'] or u['id'])
             cid = c and c['id']
     return Ctx(u, cid, sid, mfa_on, confirmed, must_change, waived)
 
@@ -420,6 +421,7 @@ class Login(BaseModel):
     password: str
     portal: Optional[str] = None
     code: Optional[str] = None           # from the authenticator app, when the login has two-step sign-in
+    company_id: Optional[int] = None     # the company picked on the start screen
 
 
 # each portal (separate page) only lets in its own roles; the owner can open all of them
@@ -442,6 +444,8 @@ def login(b: Login, request: Request, response: Response):
         home = next((p for p, roles in PORTALS.items() if u['role'] in roles), 'admin')
         raise HTTPException(403, f"This login is for the {PORTAL_NAME[home]} page (/{home}), not {PORTAL_NAME.get(b.portal, b.portal)}.")
     with tx() as cur:
+        if b.company_id is not None and not one(cur, "SELECT 1 FROM company WHERE id=%s AND owner_id=%s", b.company_id, u['owner_id'] or u['id']):
+            raise HTTPException(403, "This login doesn't belong to that company. Go back and choose your own company.")
         _must_change(cur, u, b.password)
         start_session(cur, request, response, u['id'], b.portal, confirmed=u['mfa_on'])
     return {'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
@@ -471,7 +475,7 @@ def me(c: Ctx = Depends(signed_in)):
         if c.must_change or two_step['setup_needed']:         # nothing about the business until the login is protected
             return {'user': c.user, 'permissions': [], 'sees_cost': False, 'companies': [], 'pos_company_id': None, 'mfa': two_step, 'password_change': c.must_change}
         comps = all_(cur, """SELECT id, code, name, currency_symbol, locked_until, source_system, imported_at, posting_method, fiscal_year_start,
-                              first_period, cust_terms_days, cust_credit_limit, supp_terms_days FROM company ORDER BY id""")
+                              first_period, cust_terms_days, cust_credit_limit, supp_terms_days FROM company WHERE owner_id=%s ORDER BY id""", c.boss)
     pos = next((x['id'] for x in comps if x['code'] == POS_COMPANY), comps[0]['id'] if comps else None)
     return {'user': c.user, 'permissions': sorted(ROLES[c.role]), 'sees_cost': c.role in SEES_COST, 'companies': comps, 'pos_company_id': pos, 'mfa': two_step, 'password_change': False}
 
@@ -1222,7 +1226,7 @@ def get_doc(doc_id: int, c: Ctx = Depends(company)):
         d['unapplied'] = engine.unapplied(cur, doc_id) if d['doc_type'] in ('OR', 'PV', 'CN') else None
         d['children'] = all_(cur, "SELECT id, doc_type, doc_no, status FROM document WHERE source_doc_id=%s", doc_id)
         d['history'] = all_(cur, """SELECT l.at, l.action, l.detail, u.full_name FROM audit_log l LEFT JOIN app_user u ON u.id=l.user_id
-                                    WHERE l.entity='document' AND l.entity_id=%s ORDER BY l.at""", doc_id)
+                                    WHERE l.entity='document' AND l.entity_id=%s AND l.company_id=%s ORDER BY l.at""", doc_id, c.cid)
         d['can_convert_to'] = CONVERT.get(d['doc_type'], []) if d['status'] == 'posted' and not d['closed'] else []
         return d
 
@@ -1403,7 +1407,7 @@ def get_request(rid: int, c: Ctx = Depends(company)):
         r['lines'] = all_(cur, """SELECT l.*, i.code item_code, i.description, i.qty_on_hand, i.base_uom FROM order_request_line l
                                   JOIN item i ON i.id=l.item_id WHERE request_id=%s ORDER BY seq""", rid)
         r['history'] = all_(cur, """SELECT l.at, l.action, l.detail, u.full_name FROM audit_log l LEFT JOIN app_user u ON u.id=l.user_id
-                                    WHERE l.entity='request' AND l.entity_id=%s ORDER BY l.at""", rid)
+                                    WHERE l.entity='request' AND l.entity_id=%s AND l.company_id=%s ORDER BY l.at""", rid, c.cid)
         return r
 
 
@@ -1417,6 +1421,7 @@ def edit_request(rid: int, b: Review, c: Ctx = Depends(company)):
     c.need('sales')
     with tx() as cur:
         r = one(cur, "SELECT status FROM order_request WHERE id=%s AND company_id=%s FOR UPDATE", rid, c.cid)
+        if not r: raise HTTPException(404)
         if r['status'] != 'submitted': raise Rule('This request has already been reviewed.')
         before = all_(cur, "SELECT item_id, qty, unit_price FROM order_request_line WHERE request_id=%s", rid)
         if b.lines is not None: _req_lines(cur, rid, b.lines, True)
@@ -1431,6 +1436,7 @@ def approve(rid: int, b: Review, c: Ctx = Depends(company)):
     if c.role not in ('admin', 'bookkeeper'): raise HTTPException(403, 'Only an admin can approve orders.')
     with tx() as cur:
         r = one(cur, "SELECT * FROM order_request WHERE id=%s AND company_id=%s FOR UPDATE", rid, c.cid)
+        if not r: raise HTTPException(404)
         if r['status'] != 'submitted': raise Rule('This request has already been reviewed.')
         if b.lines is not None: _req_lines(cur, rid, b.lines, True)
         no = engine.next_no(cur, c.cid, 'SO')
@@ -1453,6 +1459,7 @@ def reject(rid: int, b: Review, c: Ctx = Depends(company)):
     if not (b.review_note or '').strip(): raise Rule('Give the salesperson a reason.')
     with tx() as cur:
         r = one(cur, "SELECT status FROM order_request WHERE id=%s AND company_id=%s FOR UPDATE", rid, c.cid)
+        if not r: raise HTTPException(404)
         if r['status'] != 'submitted': raise Rule('This request has already been reviewed.')
         cur.execute("UPDATE order_request SET status='rejected', reviewed_by=%s, reviewed_at=now(), review_note=%s WHERE id=%s",
                     (c.user['id'], b.review_note, rid))
@@ -1476,10 +1483,10 @@ def _ensure_paytypes(cur, cid):
 
 
 def pos_ctx(c: Ctx = Depends(company)) -> Ctx:
-    """Till access: cashier, counter sales or owner, and only for the till's company."""
+    """Till access: cashier, counter sales or owner, and only for the owner's till company (their only one, usually)."""
     c.need('pos') if c.role == 'cashier' else c.need('sales')
     with tx() as cur:
-        till = one(cur, "SELECT id, name FROM company WHERE code=%s", POS_COMPANY) or one(cur, "SELECT id, name FROM company ORDER BY id LIMIT 1")
+        till = one(cur, "SELECT id, name FROM company WHERE owner_id=%s ORDER BY code=%s DESC, id LIMIT 1", c.boss, POS_COMPANY)
         if c.cid != till['id']:
             raise HTTPException(400, f"The till runs for {till['name']} only.")
         _ensure_paytypes(cur, c.cid)
@@ -1825,8 +1832,8 @@ def _no_users(cur):
     return not one(cur, "SELECT 1 FROM app_user LIMIT 1")
 
 
-# An empty system has no logins to check against, so whoever sets it up must know a code that only the person running the
-# server has (MSB_SETUP_CODE). Without this, the first visitor after a deployment or a reset could make themselves the owner.
+# Setting up a company needs no sign-in: it creates the company's own owner login. So whoever does it must know a code that only
+# the person running the server has (MSB_SETUP_CODE). Without this, anyone on the internet could create companies here.
 SETUP_CODE = os.environ.get('MSB_SETUP_CODE', '').strip()
 
 
@@ -1841,12 +1848,13 @@ def _code_needed(request: Request):
     return bool(SETUP_CODE) or not _on_this_pc(request)
 
 
-def _setup_gate(request: Request):
-    """Runs before anything else on the first-run endpoints: refuse a set-up system, then check the setup code."""
+def _setup_gate(request: Request, only_empty=True):
+    """Runs before anything else on the endpoints that need no sign-in but create or load a company: refuse a set-up system
+    (loading a backup or the sample), then check the setup code."""
     ensure_schema()
     ip = client_ip(request)
     with tx() as cur:
-        if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
+        if only_empty and not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
         if not _code_needed(request): return
         if len(SETUP_CODE) < 16:
             raise HTTPException(403, 'Setup is locked. Add a setting called MSB_SETUP_CODE on the server (at least 16 characters; on Vercel: '
@@ -1866,68 +1874,46 @@ def start_companies():
         return all_(cur, "SELECT id, code, name FROM company ORDER BY name")
 
 
-class CreateWithOwner(NewCompany):
-    owner_username: str
-    owner_password: str
-    owner_code: Optional[str] = None
-
-
-@app.post('/api/start/create')
-def start_create(b: CreateWithOwner, request: Request, response: Response):
-    """Start screen, "Create a new company" on a set-up system: the wizard is filled in first, then the owner signs in to create it."""
-    ensure_schema()
-    try:
-        u = verify_password(b.owner_username, b.owner_password, request, b.owner_code)
-    except NeedCode:
-        raise HTTPException(401, 'Type the code from your authenticator app as well.')
-    if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
-    if not u['mfa_on'] and not u['mfa_waived']: raise HTTPException(403, 'This owner login has not finished its first sign-in. Go back to the start screen, choose "Open an existing company" and sign in once, then create the company.')
-    with tx() as cur:
-        change = _must_change(cur, u, b.owner_password)
-    if change: raise HTTPException(403, 'This login needs a new password first. Go back to the start screen, choose "Open an existing company" and sign in once to choose it, then create the company.')
-    with tx() as cur:
-        made = _create_company(cur, b, u['id'])
-        start_session(cur, request, response, u['id'], 'admin', confirmed=u['mfa_on'])
-    return {**made, 'user': {k: u[k] for k in ('id', 'username', 'full_name', 'role')}}
-
-
 @app.get('/api/setup/status', dependencies=[Depends(visitor)])
 def setup_status(request: Request):
     """No sign-in needed: tells the pages whether this is a brand-new system (no logins yet), so they show the setup wizard."""
     ensure_schema()
     with tx() as cur:
         first = _no_users(cur)
-    return {'first_run': True, 'code_needed': _code_needed(request)} if first else {'first_run': False}
+    return {'first_run': first, 'code_needed': _code_needed(request)}
 
 
 @app.post('/api/setup/unlock')
 def setup_unlock(request: Request):
-    """Start screen: check the setup code before showing the choices (every first-run endpoint checks it again itself)."""
-    _setup_gate(request)
+    """Start screen: check the setup code before going on (every endpoint that needs it checks it again itself)."""
+    _setup_gate(request, only_empty=False)
     return {'ok': True}
 
 
 @app.get('/api/setup/options', dependencies=[Depends(visitor)])
-def setup_options():
-    """Wizard choices (charts, business types, companies to copy a chart from). No sign-in: the wizard runs first and asks
-    for the owner's sign-in only at the end."""
+def setup_options(request: Request):
+    """Wizard choices (charts, business types). No sign-in: the wizard creates the owner's login at the end. An owner who is
+    signed in and adds a company can also copy the chart of one of their own companies."""
     import charts
-    ensure_schema()
-    with tx() as cur:
-        comps = all_(cur, "SELECT id, name FROM company ORDER BY id")
+    try: c = signed_in(request, None)
+    except HTTPException: c = None
+    comps = []
+    if c and c.role == 'admin' and not c.must_change and not _mfa_missing(c):
+        with tx() as cur: comps = all_(cur, "SELECT id, name FROM company WHERE owner_id=%s ORDER BY id", c.boss)
     return {'templates': charts.templates(), 'methods': charts.METHODS, 'business_types': BUSINESS_TYPES, 'companies': comps,
             'essential': [{'code': a, 'name': n, 'type': t} for a, n, t, _ in charts.CORE]}
 
 
 @app.post('/api/companies')
 def create_company(b: NewCompany, c: Ctx = Depends(ctx)):
-    """Owner only: set up a new company with its details, a starter chart of accounts and default settings."""
-    if c.role != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
+    """A signed-in owner sets up another company of their own (they are its owner too), or their first after deleting the last one."""
+    if c.role != 'admin': raise HTTPException(403, 'Only an owner can set up a new company.')
     with tx() as cur:
         return _create_company(cur, b, c.user['id'])
 
 
 def _create_company(cur, b: NewCompany, user_id):
+    """user_id: its owner. Every company has exactly one."""
     import charts
     _check_profile(b)
     if b.accounting_method != 'accrual':
@@ -1940,15 +1926,15 @@ def _create_company(cur, b: NewCompany, user_id):
             n += 1; code = f'{base[:8]}{n}'
         v = _profile_values(b)
         first = b.first_period.replace(day=1) if b.first_period else datetime.date.today().replace(day=1)
-        cols = list(v) + ['code', 'industry', 'accounting_method', 'first_period', 'locked_until', 'source_system', 'imported_at']
-        vals = list(v.values()) + [code, b.industry if b.chart_method == 'industry' else None, 'accrual', first,
+        cols = list(v) + ['owner_id', 'code', 'industry', 'accounting_method', 'first_period', 'locked_until', 'source_system', 'imported_at']
+        vals = list(v.values()) + [user_id, code, b.industry if b.chart_method == 'industry' else None, 'accrual', first,
                                    first - datetime.timedelta(days=1) if b.lock_before_first_period else None, 'Set up in MSB Ledger', None]
         cid = one(cur, f"INSERT INTO company({','.join(cols)}) VALUES ({','.join(['%s'] * len(cols))}) RETURNING id", *vals)['id']
         if b.chart_method == 'industry':
             if b.industry not in charts.INDUSTRY: raise Rule('Choose a type of business for the chart of accounts.')
             rows = charts.chart(b.industry)
         elif b.chart_method == 'copy':
-            src = one(cur, "SELECT id FROM company WHERE id=%s", b.copy_from or 0)
+            src = one(cur, "SELECT id FROM company WHERE id=%s AND owner_id=%s", b.copy_from or 0, user_id)
             if not src: raise Rule('Choose the company to copy the chart of accounts from.')
             rows = [(a['code'], a['name'], a['type'], a['special']) for a in all_(cur, """SELECT code, name, type, special FROM account
                     WHERE company_id=%s AND active AND parent_id IS NULL AND coalesce(special,'') NOT IN ('CUSTOMER','SUPPLIER','DUE_SISTER') ORDER BY code""", src['id'])]
@@ -1976,34 +1962,44 @@ STAFF_LOGINS = [('books', 'Bookkeeper', 'bookkeeper'), ('counter', 'Counter Sale
                 ('ali', 'Ali (Field Sales)', 'field_sales'), ('siti', 'Siti (Field Sales)', 'field_sales'), ('till1', 'Nur (Cashier)', 'cashier')]
 
 
-class FirstRun(NewCompany):
+def _free_username(cur, base):
+    name, n = base, 2
+    while one(cur, "SELECT 1 FROM app_user WHERE username=%s", name): name = f'{base}{n}'; n += 1
+    return name
+
+
+class CompanyWithOwner(NewCompany):
     owner_username: str
     owner_full_name: str = 'Business Owner'
     owner_password: str
     staff_logins: bool = False            # also create a login per staff role, so every page can be tried
 
 
-@app.post('/api/setup/first')
-def first_run(b: FirstRun, request: Request, response: Response):
-    """Only on a brand-new system, with the setup code: sets up the first company and creates the owner's login."""
-    _setup_gate(request)
+@app.post('/api/start/create')
+def start_create(b: CompanyWithOwner, request: Request, response: Response):
+    """Start screen, "Create a new company": sets up the company together with a new login for its owner. No sign-in, but it
+    needs the setup code. The new owner sees this company only; companies that are already here keep their own owners."""
+    _setup_gate(request, only_empty=False); limit('create', client_ip(request), 20, 60)
     u = b.owner_username.strip().lower()
     _check_username(u)
     bad = passwords.problem(b.owner_password, u, b.owner_full_name, b.name)
     if bad: raise Rule(bad)
     if b.staff_logins and u in {x[0] for x in STAFF_LOGINS}: raise Rule(f'"{u}" is one of the sample staff logins. Choose another username.')
     with tx() as cur:
-        cur.execute("SELECT pg_advisory_xact_lock(724002)")          # two browsers finishing at once: only the first wins
-        if not _no_users(cur): raise HTTPException(409, 'This system is already set up. Sign in instead.')
+        cur.execute("SELECT pg_advisory_xact_lock(724002)")          # one at a time, so two people can't take the same username
+        first = _no_users(cur)
+        if one(cur, "SELECT 1 FROM app_user WHERE username=%s", u):
+            raise Rule(f'The username "{u}" is already taken. Go back to "Your login" and choose another one. If it is your own login, sign in with it on the start screen instead.')
         uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,'admin',%s) RETURNING id",
                   u, b.owner_full_name.strip() or 'Business Owner', hash_password(b.owner_password))['id']
         made = _create_company(cur, b, uid)
         staff = []
         if b.staff_logins:
             for un, fn, role in STAFF_LOGINS:
-                staff.append((un, role, _temp_password(cur, one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,'') RETURNING id", un, fn, role)['id'])))
+                un = _free_username(cur, un)          # another company may already have a "books"
+                staff.append((un, role, _temp_password(cur, one(cur, "INSERT INTO app_user(username,full_name,role,password_hash,owner_id) VALUES (%s,%s,%s,'',%s) RETURNING id", un, fn, role, uid)['id'])))
         user = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s", uid)
-        system_log(cur, request, u, 'setup', {'company': b.name})
+        system_log(cur, request, u, 'setup' if first else 'new_company', {'company': b.name})
         start_session(cur, request, response, uid, 'admin')
     return {**made, 'user': user, 'staff': _handout(staff)}     # the only time these passwords are shown
 
@@ -2122,6 +2118,9 @@ ROLE_NAMES = {'admin': 'Owner / admin', 'bookkeeper': 'Bookkeeper', 'sales': 'Co
               'field_sales': 'Field salesperson', 'cashier': 'Cashier (POS)'}
 
 
+ONE_OWNER = 'Each company has one owner. Choose another role for this login.'
+
+
 def _owner(c: Ctx):
     if c.role != 'admin': raise HTTPException(403, 'Only the owner can do this.')
 
@@ -2156,7 +2155,7 @@ class EditUser(BaseModel):
 def list_users(c: Ctx = Depends(ctx)):
     _owner(c)
     with tx() as cur:
-        rows = all_(cur, "SELECT id, username, full_name, role, active, mfa_on, mfa_waived FROM app_user ORDER BY active DESC, role, username")
+        rows = all_(cur, "SELECT id, username, full_name, role, active, mfa_on, mfa_waived FROM app_user WHERE id=%s OR owner_id=%s ORDER BY active DESC, role, username", c.boss, c.boss)
     return {'users': rows, 'roles': ROLE_NAMES, 'portals': {r: [p for p, roles in PORTALS.items() if r in roles] for r in ROLE_NAMES}}
 
 
@@ -2167,10 +2166,10 @@ def add_user(b: NewUser, c: Ctx = Depends(ctx)):
     _check_username(u)
     if b.role not in ROLE_NAMES: raise Rule('Choose a role.')
     if not b.full_name.strip(): raise Rule("Enter the person's name.")
-    if b.role == 'admin': _confirmed(c)          # otherwise a stolen session could make itself an owner login of its own
+    if b.role == 'admin': raise Rule(ONE_OWNER)
     with tx() as cur:
         if one(cur, "SELECT 1 FROM app_user WHERE username=%s", u): raise Rule(f'The username "{u}" is already taken.')
-        uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash) VALUES (%s,%s,%s,'') RETURNING id", u, b.full_name.strip(), b.role)['id']
+        uid = one(cur, "INSERT INTO app_user(username,full_name,role,password_hash,owner_id) VALUES (%s,%s,%s,'',%s) RETURNING id", u, b.full_name.strip(), b.role, c.boss)['id']
         pw = _temp_password(cur, uid)
         engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'create', {'username': u, 'role': b.role})
     return {'id': uid, 'login': _handout([(u, b.role, pw)])[0]}      # the only time this password is shown
@@ -2182,18 +2181,12 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
     if b.role not in ROLE_NAMES: raise Rule('Choose a role.')
     if not b.full_name.strip(): raise Rule("Enter the person's name.")
     with tx() as cur:
-        # one change at a time, and only by someone who is still an owner: two owners removing each other must not leave none
-        cur.execute("SELECT pg_advisory_xact_lock(724012)")
-        if not one(cur, "SELECT 1 FROM app_user WHERE id=%s AND role='admin' AND active", c.user['id']): raise HTTPException(403, 'Only the owner can do this.')
-        u = one(cur, "SELECT * FROM app_user WHERE id=%s", uid)
+        u = one(cur, "SELECT * FROM app_user WHERE id=%s AND (id=%s OR owner_id=%s) FOR UPDATE", uid, c.boss, c.boss)
         if not u: raise HTTPException(404)
-        if (b.role == 'admin') != (u['role'] == 'admin') or (u['role'] == 'admin' and uid != c.user['id'] and (b.reset_password or b.active != u['active'])): _confirmed(c)
-        if uid == c.user['id'] and b.reset_password: raise Rule('Change your own password from the menu under your name (it asks for the current one).')
-        if uid == c.user['id'] and (b.role != 'admin' or not b.active):
-            raise Rule("You can't remove your own owner access or switch off your own login.")
-        if u['role'] == 'admin' and (b.role != 'admin' or not b.active) and \
-                one(cur, "SELECT count(*) n FROM app_user WHERE role='admin' AND active AND id<>%s", uid)['n'] == 0:
-            raise Rule('There must always be at least one active owner login.')
+        if uid == c.user['id']:
+            if b.reset_password: raise Rule('Change your own password from the menu under your name (it asks for the current one).')
+            if b.role != 'admin' or not b.active: raise Rule("You can't remove your own owner access or switch off your own login.")
+        elif b.role == 'admin': raise Rule(ONE_OWNER)
         cur.execute("UPDATE app_user SET full_name=%s, mfa_waived=mfa_waived AND role=%s, role=%s, active=%s WHERE id=%s", (b.full_name.strip(), b.role, b.role, b.active, uid))
         if b.reset_password or b.role != u['role'] or not b.active:      # new password, new role or switched off: their open sessions end
             end_sessions(cur, uid)
@@ -2208,7 +2201,7 @@ def reset_user_mfa(uid: int, c: Ctx = Depends(ctx)):
     _owner(c); _confirmed(c)
     if uid == c.user['id']: raise Rule('Use a recovery code for your own login, or run set_password.py --reset-mfa on the office PC.')
     with tx() as cur:
-        if not one(cur, "SELECT 1 FROM app_user WHERE id=%s", uid): raise HTTPException(404)
+        if not one(cur, "SELECT 1 FROM app_user WHERE id=%s AND owner_id=%s", uid, c.boss): raise HTTPException(404)
         cur.execute(MFA_OFF + " WHERE id=%s", (uid,))
         end_sessions(cur, uid)
         engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'mfa_reset', {})
@@ -2223,7 +2216,7 @@ class MyPassword(BaseModel):
 @app.put('/api/me/password')
 def change_my_password(b: MyPassword, request: Request, response: Response, c: Ctx = Depends(signed_in)):
     with tx() as cur:
-        bad = _password_problem(cur, b.new, c.user['username'], c.user['full_name'])
+        bad = _password_problem(cur, b.new, c.user['username'], c.user['full_name'], c.boss)
     if bad: raise Rule(bad)
     if b.new == b.current: raise Rule('Choose a password different from the current one.')
     _verify_me(c, request, b.current, ask_code=False)
@@ -2241,7 +2234,7 @@ def download_backup(request: Request, c: Ctx = Depends(ctx)):
     import backup, json
     _owner(c); _confirmed(c); limit('backup', c.user['id'], 10, 60)
     with tx() as cur:
-        data = backup.dump(cur)
+        data = backup.dump(cur, c.boss)              # this owner's companies and logins, nobody else's
         engine.audit(cur, c.cid, c.user['id'], 'system', 0, 'backup', data['summary'])
         system_log(cur, request, c.user['username'], 'backup', data['summary'])
     name = f"msb-ledger-backup-{datetime.datetime.now().strftime('%Y-%m-%d-%H%M')}.json"
@@ -2257,12 +2250,14 @@ async def restore_backup(request: Request, response: Response, c: Ctx = Depends(
     try:
         with tx() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(724003)")
-            counts = backup.load(cur, data); _drop_foreign_mfa(cur)
+            counts, renamed = backup.load_for(cur, data, c.boss); _drop_foreign_mfa(cur)
             system_log(cur, request, c.user['username'], 'restore', {'backup_of': data.get('created_at'), 'summary': data.get('summary')})
     except ValueError as e:
         raise Rule(str(e))
-    clear_cookie(request, response)          # restoring ends every session, this one too
-    return {'ok': True, 'restored': counts, 'summary': data.get('summary'), 'created_at': data.get('created_at')}
+    except psycopg.IntegrityError:
+        raise Rule('This backup is damaged or was changed: its records contradict each other. Nothing was changed.')
+    clear_cookie(request, response)          # restoring ends every session of this owner and their staff, this one too
+    return {'ok': True, 'restored': counts, 'renamed': renamed, 'summary': data.get('summary'), 'created_at': data.get('created_at')}
 
 
 def _first_run_load(request, data, new_logins=None):
@@ -2278,6 +2273,8 @@ def _first_run_load(request, data, new_logins=None):
                 new_logins += [(u['username'], u['role'], _temp_password(cur, u['id'])) for u in all_(cur, "SELECT id, username, role FROM app_user ORDER BY id")]
     except ValueError as e:
         raise Rule(str(e))
+    except psycopg.IntegrityError:
+        raise Rule('This backup is damaged or was changed: its records contradict each other. Nothing was changed.')
     return {'ok': True, 'restored': counts, 'summary': data.get('summary')}
 
 
@@ -2648,14 +2645,16 @@ class ResetIn(BaseModel):
 
 @app.post('/api/admin/reset')
 def reset_system(b: ResetIn, request: Request, response: Response, c: Ctx = Depends(ctx)):
-    """Deletes everything (companies, documents, logins). The next visit runs the first-time setup again."""
+    """Deletes everything this owner has: their companies, documents and logins. Other owners' companies stay. When nobody else
+    is left, the next visit starts from the beginning."""
     import backup
     _owner(c); _confirmed(c)
     if b.confirm.strip() != 'RESET': raise Rule('Type RESET in capitals to confirm.')
     with tx() as cur:
         cur.execute("SELECT pg_advisory_xact_lock(724003)")
-        had = {'companies': [x['name'] for x in all_(cur, "SELECT name FROM company ORDER BY id")], 'documents': one(cur, "SELECT count(*) n FROM document")['n']}
-        backup.wipe(cur)                     # sessions included: nobody stays signed in
+        had = {'companies': [x['name'] for x in all_(cur, "SELECT name FROM company WHERE owner_id=%s ORDER BY id", c.boss)],
+               'documents': one(cur, "SELECT count(*) n FROM document d JOIN company co ON co.id=d.company_id WHERE co.owner_id=%s", c.boss)['n']}
+        backup.delete_owner(cur, c.boss)     # sessions included: nobody stays signed in
         system_log(cur, request, c.user['username'], 'reset', had)
     clear_cookie(request, response)
     return {'ok': True}
@@ -2675,6 +2674,10 @@ def bank_clear(b: Clear, c: Ctx = Depends(company)):
     return {'ok': True}
 
 
+def _own_code(cur, c: Ctx, code):
+    if not one(cur, "SELECT 1 FROM company WHERE code=%s AND owner_id=%s", code.upper(), c.boss): raise HTTPException(404, 'You have no company with that code.')
+
+
 @app.post('/api/admin/copy/{src}/{dst}')
 def copy_company(src: str, dst: str, c: Ctx = Depends(ctx)):
     """Owner only: copy items (with stock), customers and suppliers from one group company into the other."""
@@ -2682,6 +2685,7 @@ def copy_company(src: str, dst: str, c: Ctx = Depends(ctx)):
     limit('import', c.user['id'], 20, 60)
     import copy_company as cc
     with tx() as cur:
+        _own_code(cur, c, src); _own_code(cur, c, dst)
         return {k: str(v) for k, v in cc.copy_into(cur, src.upper(), dst.upper(), c.user['id']).items()}
 
 
@@ -2690,6 +2694,7 @@ def reimport(code: str, c: Ctx = Depends(ctx)):
     if c.role != 'admin': raise HTTPException(403, 'Only the owner can re-import.')
     limit('import', c.user['id'], 20, 60)
     with tx() as cur:
+        _own_code(cur, c, code)
         log = importer.run(cur, code.upper())
         engine.audit(cur, None, c.user['id'], 'company', None, 'reimport', {'company': code, **{k: str(v) for k, v in log.items()}})
         return {k: str(v) for k, v in log.items()}
@@ -2699,7 +2704,7 @@ def reimport(code: str, c: Ctx = Depends(ctx)):
 def _scope(c: Ctx, company_param: Optional[str]):
     with tx() as cur:
         if company_param == 'ALL' or (company_param is None and not c.cid):
-            return [r['id'] for r in all_(cur, "SELECT id FROM company ORDER BY id")]
+            return [r['id'] for r in all_(cur, "SELECT id FROM company WHERE owner_id=%s ORDER BY id", c.boss)]
     return [c.cid]
 
 

@@ -43,6 +43,12 @@ def apply(cur):
     grant(cur)
 
 
+def one_owner(cur):
+    """For the scripts that fill a database directly: companies and staff without an owner go to the first owner login."""
+    cur.execute("""WITH o AS (SELECT id FROM app_user WHERE role='admin' ORDER BY active DESC, id LIMIT 1), c AS (UPDATE company SET owner_id=o.id FROM o WHERE owner_id IS NULL)
+                   UPDATE app_user u SET owner_id=o.id FROM o WHERE u.owner_id IS NULL AND u.role<>'admin'""")
+
+
 def ensure(cur):
     """At startup: nothing to do if this version was applied; otherwise apply it, if this login owns the tables."""
     if one(cur, "SELECT to_regclass('schema_version') t")['t'] and one(cur, "SELECT 1 FROM schema_version WHERE hash=%s", _script()[1]): return

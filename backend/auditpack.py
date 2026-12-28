@@ -187,7 +187,7 @@ def build_trail(cur, cid, f, t):
     cols = [{'key': 'date', 'label': 'When', 'kind': 'text'}, {'key': 'who', 'label': 'Who', 'kind': 'text'}, {'key': 'label', 'label': 'What', 'kind': 'text'}]
     rows = []
     for l in all_(cur, """SELECT l.id, l.at, l.entity, l.entity_id, l.action, u.full_name, d.doc_no FROM audit_log l
-                          LEFT JOIN app_user u ON u.id=l.user_id LEFT JOIN document d ON l.entity='document' AND d.id=l.entity_id
+                          LEFT JOIN app_user u ON u.id=l.user_id LEFT JOIN document d ON l.entity='document' AND d.id=l.entity_id AND d.company_id=l.company_id
                           WHERE l.company_id=%s AND l.at::date BETWEEN %s AND %s ORDER BY l.at, l.id LIMIT 5000""", cid, f, t):
         what = f'{l["action"]} {l["doc_no"]}' if l['doc_no'] else f'{l["action"]} {l["entity"]}'
         rows.append({'key': f'l-{l["id"]}', 'kind': 'line', 'label': what, 'cells': {'date': l['at'].strftime('%d %b %Y %H:%M'), 'who': l['full_name'] or ''}})

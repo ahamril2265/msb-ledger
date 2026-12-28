@@ -16,7 +16,7 @@ export type Portal = 'admin' | 'sales' | 'pos'
 export const PORTAL: Portal | null = (['admin', 'sales', 'pos'] as const).find(p => window.location.pathname === '/' + p || window.location.pathname.startsWith('/' + p + '/')) ?? null
 const COMPANY = 'msb.company.' + (PORTAL ?? 'none')
 
-// the setup code typed on an empty system: kept in memory only, gone when the page closes
+// the setup code typed before creating a company or loading one into an empty system: kept in memory only, gone when the page closes
 let setupCode = ''
 
 export const session = {
@@ -37,7 +37,7 @@ function send(path: string, opts: Opts = {}) {
   const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-Client': 'msb-2', 'X-Portal': PORTAL ?? 'admin' }   // see same_site_only in main.py
   const c = opts.company ?? session.company()
   if (c) headers['X-Company'] = c
-  if (setupCode && path.startsWith('/setup/')) headers['X-Setup-Code'] = setupCode
+  if (setupCode && (path.startsWith('/setup/') || path === '/start/create')) headers['X-Setup-Code'] = setupCode
   return fetch('/api' + path, { method: opts.method || (opts.body ? 'POST' : 'GET'), headers, credentials: 'same-origin', body: opts.body ? JSON.stringify(opts.body) : undefined })
 }
 

@@ -31,7 +31,7 @@ try:
     import testkit as kit, main, engine
     c = kit.client(main.app)
     today = datetime.date.today(); ago = lambda n: str(today - datetime.timedelta(days=n)); now = str(today)
-    r = c.post('/api/setup/first', json={'name': 'Mustawa', 'chart_method': 'industry', 'industry': 'distribution', 'staff_logins': True,
+    r = c.post('/api/start/create', json={'name': 'Mustawa', 'chart_method': 'industry', 'industry': 'distribution', 'staff_logins': True,
                                          'owner_username': 'boss', 'owner_password': 'Str0ng-lorry-pass', 'first_period': '2020-01-01'})
     cid = str(r.json()['id']); kit.set_passwords('books', 'counter', 'store', 'ali', 'siti', 'till1'); kit.enrol('boss')
     H = {**kit.bearer(kit.token(r)), 'X-Company': cid}

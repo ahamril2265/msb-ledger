@@ -24,7 +24,7 @@ export default function OpenCompany() {
       <Paper withBorder radius="md" p="xs">
         {comps.map(c => <Row key={c.id} id={String(c.id)} icon={IconBuilding} name={c.name} badge={c.code}
           sub={[c.source_system, c.first_period && `data from ${fmtDate(c.first_period)}`, c.locked_until && `locked to ${fmtDate(c.locked_until)}`].filter(Boolean).join(' · ')} />)}
-        {combined && <Row id="ALL" icon={IconBuildingCommunity} name="All companies (combined)" sub="Reports and dashboard across every company, with sales between them removed." />}
+        {combined && <Row id="ALL" icon={IconBuildingCommunity} name="All companies (combined)" sub="Reports and dashboard across all your companies, with sales between them removed." />}
       </Paper>
     </Stack>
   )

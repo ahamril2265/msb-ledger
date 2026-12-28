@@ -11,7 +11,7 @@ Every figure below was worked out by hand and checked against the system in a fu
 ## Before the demo (presenter)
 
 1. **Start from an empty system**, so the judges see the whole journey. Either:
-   - signed in as owner: *Settings → Backup & reset → Download backup*, then *Reset everything* (type `RESET`); or
+   - signed in as owner: *Settings → Backup & reset → Download backup*, then *Reset everything* (type `RESET`). This clears your own companies; if other owners made companies, each resets their own; or
    - on the office PC: `python seed_sample.py --empty --yes` with `DATABASE_URL` set to Neon (see DEPLOY.md).
 2. Open https://msb-ledger.vercel.app/admin and check that it shows **Start MSB Ledger**.
 3. Have the **setup code** at hand (the `MSB_SETUP_CODE` value in Vercel) and a phone with an **authenticator app** (Google Authenticator, Microsoft Authenticator or Authy) for the owner login. No phone needed if you choose **Not now** in step 1, but then the 2FA part of the security step can't be shown.
@@ -48,7 +48,7 @@ Click the **moon** (top right) to show dark mode, then switch back. Choose **Cre
 | Posting method | Real time | Batch = drafts first, reviewed, then posted |
 | Accounting periods | January year start, first month = this month | Earlier dates are blocked |
 | Defaults | 30 days, B$ 5,000 credit limit | Used automatically for new customers and suppliers |
-| Your login | Owner name, username, password typed twice | Tick the staff logins |
+| Your login | Owner name, username, password typed twice | This is the company's one owner. Tick the staff logins |
 
 **Finish** signs you in as the owner and shows the staff passwords. Click **Open**: *Protect your owner login* asks you to scan a QR code with the authenticator app and type the 6-digit code. Save the recovery codes, and you're on an empty dashboard. (Or click **Not now** to skip it; it can be turned on later under *Settings → Security*.)
 
@@ -134,9 +134,10 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 - **Chart of accounts:** *New account* (for example 1030 Bank - Baiduri, marked as a bank account, so it appears in the payment screens). Open an account to rename, recode, switch off (at a zero balance) or delete it (if never used). The main bank account explains that the posting rules use it, so it can only be renamed.
 - **Live updates:** open the dashboard on a second device (or a second browser), ring up a till sale on the first; within 20 seconds the dashboard and lists update without a refresh.
 - **Settings:** company details and defaults are editable; *Period lock* closes a month.
-- **Backup & reset:** one file with everything; restore it, or reset to the start screen.
+- **Backup & reset:** one file with everything of this owner; restore it, or start again.
 - **Delete this company:** you type the company's name to confirm.
-- **A second company:** company picker → *+ Set up a new company…* → copy the first company's chart. The picker then offers *All companies (combined)*: reports for both, with sales between the companies removed.
+- **Another company with its own owner:** sign out, *Create a new company*, setup code, wizard. Its last step makes that company's owner login. Signed in with it, the first company is nowhere to be seen; on *Open an existing company*, picking the other one with this login is refused.
+- **A second company of your own:** company picker → *+ Set up a new company…* → copy the first company's chart. The picker then offers *All companies (combined)*: reports for both, with sales between the companies removed.
 
 ## 10. Audit pack (1.5 min)
 

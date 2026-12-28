@@ -28,7 +28,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return
     }
     setMe(m)
-    if (m && m.companies.length && (!companyId || (companyId !== 'ALL' && !m.companies.find(c => String(c.id) === companyId)))) {
+    if (m && m.companies.length && (!companyId || (companyId === 'ALL' ? m.companies.length < 2 : !m.companies.find(c => String(c.id) === companyId)))) {
       setCompanyId(String(m.companies[0].id))
     }
   }, [companyId])

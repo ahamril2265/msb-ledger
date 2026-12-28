@@ -27,7 +27,7 @@ export default function Users() {
   const load = () => api<Data>('/users').then(setD)
   useEffect(() => { load() }, [tick])
   if (!d) return null
-  const roles = Object.entries(d.roles).map(([value, label]) => ({ value, label }))
+  const roles = Object.entries(d.roles).filter(([value]) => value !== 'admin' || edit?.role === 'admin').map(([value, label]) => ({ value, label }))      // one owner per company
   const open = (u?: User) => { setErr(''); setEdit(u ? { ...u } : { id: 0, username: '', full_name: '', role: 'sales', active: true, mfa_on: false, isNew: true }) }
   const save = async () => {
     const e = edit!
@@ -48,7 +48,7 @@ export default function Users() {
   return (
     <>
       <Group justify="space-between" mb="md"><div><Title order={2}>Users & logins</Title>
-        <Text c="dimmed" size="sm">Create a login for each employee. The role decides which page they use and what they can do.</Text></div>
+        <Text c="dimmed" size="sm">Create a login for each employee. The role decides which page they use and what they can do. Each company has one owner: you.</Text></div>
         <Button leftSection={<IconPlus size={16} />} onClick={() => open()}>New login</Button></Group>
       <Paper withBorder radius="md">
         <Table.ScrollContainer minWidth={760}>

@@ -16,7 +16,7 @@ try:
     import testkit as kit, main, printing
     from PIL import Image
     c = kit.client(main.app); now = str(datetime.date.today())
-    r = c.post('/api/setup/first', json={'name': 'Mustawa', 'chart_method': 'industry', 'industry': 'distribution', 'staff_logins': True, 'reg_no': 'RC-1', 'address1': '1 Test Road',
+    r = c.post('/api/start/create', json={'name': 'Mustawa', 'chart_method': 'industry', 'industry': 'distribution', 'staff_logins': True, 'reg_no': 'RC-1', 'address1': '1 Test Road',
                                          'owner_username': 'boss', 'owner_password': 'Str0ng-lorry-pass', 'first_period': '2020-01-01'})
     cid = str(r.json()['id']); kit.set_passwords('books', 'counter', 'store', 'ali', 'till1'); kit.enrol('boss')
     H = {**kit.bearer(kit.token(r)), 'X-Company': cid}

@@ -13,20 +13,22 @@ const TOUR = [
   { title: 'Getting paid', body: 'Receive payment straight from an invoice: customer, amount and invoice are filled in. Payments are matched to invoices, and statements show the running balance.' },
   { title: 'Stock', body: 'Pack sizes, barcodes and reorder levels. Weighted-average cost is worked out on every sale, so profit is always live.' },
   { title: 'Accounting', body: "SQL Account's rules: every document posts balanced ledger entries. Journals, bank reconciliation, period lock, profit & loss, balance sheet and ageing, per company or combined." },
-  { title: 'Your data', body: 'Owner-only backup, restore and reset under Settings, and a login for each employee under Users & logins.' },
+  { title: 'Your data', body: 'Each company has one owner, who sees only their own company. The owner creates a login for each employee under Users & logins, and can back up, restore and reset under Settings.' },
 ]
 
 /** The Office page's front door, modelled on Peachtree's "Start Peachtree" window.
- *  setUp = false: a brand-new system (no logins). setUp = true: the normal start, where each choice asks for a sign-in. */
-export default function StartScreen({ setUp = false, codeNeeded = false, onSignedIn }: { setUp?: boolean; codeNeeded?: boolean; onSignedIn?: () => void }) {
+ *  setUp = false: a brand-new system (no logins). setUp = true: the normal start.
+ *  Creating a company never asks anyone to sign in: it makes a new login for that company's owner. On a server it needs the setup code. */
+export default function StartScreen({ setUp = false, codeNeeded = false }: { setUp?: boolean; codeNeeded?: boolean }) {
   const q = new URLSearchParams(window.location.search)
   const [mode, setMode] = useState<'menu' | 'create'>('menu')
   const [busy, setBusy] = useState(''); const [err, setErr] = useState('')
-  // empty system on a server: nothing is offered until the setup code is right
-  const [locked, setLocked] = useState(!setUp && codeNeeded); const [code, setCode] = useState('')
+  // empty system on a server: nothing is offered until the setup code is right. Set-up system: only creating a company needs it.
+  const [locked, setLocked] = useState(!setUp && codeNeeded); const [codeOk, setCodeOk] = useState(!codeNeeded); const [code, setCode] = useState('')
+  const createNew = () => { setErr(''); if (codeOk) setMode('create'); else setLocked(true) }
   const unlock = async (e: any) => {
     e.preventDefault(); setBusy('unlock'); setErr(''); session.setSetupCode(code.trim())
-    try { await api('/setup/unlock', { method: 'POST', quiet: true }); setLocked(false) } catch (x: any) { session.setSetupCode(''); setErr(x.message) } finally { setBusy('') }
+    try { await api('/setup/unlock', { method: 'POST', quiet: true }); setCodeOk(true); setLocked(false); if (setUp) setMode('create') } catch (x: any) { session.setSetupCode(''); setErr(x.message) } finally { setBusy('') }
   }
   // set-up system: which sign-in is open ('open' a company or 'create' one); a fresh backup/sample load opens it straight away
   const [signIn, setSignIn] = useState<'' | 'open'>('')
@@ -51,7 +53,7 @@ export default function StartScreen({ setUp = false, codeNeeded = false, onSigne
     } catch (e: any) { setErr(e.message) } finally { setBusy('') }
   }
   if (mode === 'create') return <Box p="lg">
-    {setUp ? <CompanySetup ownerSignIn onBack={() => setMode('menu')} /> : <CompanySetup firstRun onSignedIn={onSignedIn} onBack={() => setMode('menu')} />}</Box>
+    <CompanySetup newOwner onBack={() => setMode('menu')} /></Box>
 
   const Item = ({ icon: Icon, title, about, onClick, loading, disabled }: { icon: any; title: string; about: string; onClick?: () => void; loading?: boolean; disabled?: boolean }) => (
     <UnstyledButton onClick={onClick} disabled={!!busy || disabled} className={disabled ? undefined : 'clickable'} aria-disabled={disabled}
@@ -73,19 +75,20 @@ export default function StartScreen({ setUp = false, codeNeeded = false, onSigne
             <Text c="white" opacity={0.9} size="sm">{setUp ? 'Office: sales, inventory and accounting' : 'Nothing is set up yet. Choose how to begin.'}</Text>
           </Box>
           {locked ? <form onSubmit={unlock}><Stack p="lg">
+            {setUp && <Text size="sm">A new company gets its own owner login, so creating one needs the setup code. Without it, anyone who finds this page could create companies here.</Text>}
             <PasswordInput label="Setup code" description="Only the person who runs this server has it: it is the MSB_SETUP_CODE setting (on Vercel: Settings → Environment Variables)."
               value={code} onChange={e => setCode(e.currentTarget.value)} autoComplete="off" autoFocus />
-            <Group justify="flex-end"><Button type="submit" loading={busy === 'unlock'} disabled={!code.trim()}>Continue</Button></Group>
+            <Group justify="flex-end">{setUp && <Button variant="default" onClick={() => { setErr(''); setCode(''); setLocked(false) }}>Back</Button>}<Button type="submit" loading={busy === 'unlock'} disabled={!code.trim()}>Continue</Button></Group>
           </Stack></form> : <Stack gap={2} p="sm">
             {setUp
               ? <Item icon={IconFolderOpen} title="Open an existing company" about="Choose one of your companies, then sign in to it." onClick={openList} />
               : <FileButton onChange={openBackup} accept="application/json,.json">{fb =>
                   <Item icon={IconDatabaseImport} title="Open an existing company" about="Restore from an MSB Ledger backup file. Sign in with its logins afterwards." loading={busy === 'open'} onClick={fb.onClick} />}
                 </FileButton>}
-            <Item icon={IconBuildingPlus} title="Create a new company" onClick={() => setMode('create')}
-              about={setUp ? 'Step-by-step setup: details, chart of accounts and accounting choices; the owner signs in at the end to create it.' : 'Step-by-step setup: details, chart of accounts, accounting choices, then your owner login.'} />
+            <Item icon={IconBuildingPlus} title="Create a new company" onClick={createNew}
+              about="Step-by-step setup: details, chart of accounts, accounting choices, then a login for its owner." />
             {setUp
-              ? <Item icon={IconFlask} title="Explore a sample company" disabled about="Only on an empty system, because it replaces all data. The owner can reset under Settings → Backup & reset (download a backup first)." />
+              ? <Item icon={IconFlask} title="Explore a sample company" disabled about="Only while the system is completely empty, with no companies or logins." />
               : <Item icon={IconFlask} title="Explore a sample company" about="Two made-up companies with three months of activity. You get a login for every role." onClick={sample} loading={busy === 'sample'} />}
             <Item icon={IconMap2} title="Take a guided tour of MSB Ledger" about="What each part of the system does, in six short steps." onClick={() => setTour(0)} />
             <Item icon={IconTransform} title="Convert from SQL Account or Peachtree" about="Bring in customers, suppliers, items, accounts and opening balances from the old systems." onClick={() => setConvert(true)} />
@@ -125,7 +128,7 @@ export default function StartScreen({ setUp = false, codeNeeded = false, onSigne
         {q.has('sample') && <Alert color="teal" variant="light" mb="md">Sample company loaded. Choose a company and sign in as <b>owner</b> with the password you were just shown.</Alert>}
         {listErr ? <Alert color="red" variant="light"><Text size="sm" mb="xs">{listErr}</Text><Button size="xs" variant="light" onClick={openList}>Try again</Button></Alert>
         : companies && !companies.length ? <>{/* logins but no company, for example after deleting the only one: without this, nobody could sign in */}
-          <Text size="sm" mb="md">There is no company yet. Sign in as the owner to set up the first one.</Text>
+          <Text size="sm" mb="md">There is no company yet. If you have an owner login, sign in to set one up. Otherwise close this and choose Create a new company.</Text>
           <SignInForm onSignedIn={() => { window.location.href = '/admin/' }} />
         </> : !chosen ? <>
           <Text size="sm" c="dimmed" mb="xs">Companies in MSB Ledger:</Text>
@@ -136,7 +139,7 @@ export default function StartScreen({ setUp = false, codeNeeded = false, onSigne
                   <div style={{ flex: 1 }}><Text fw={600}>{c.name}</Text><Text size="xs" c="dimmed">{c.code}</Text></div><IconChevronRight size={16} opacity={0.5} /></Group>
               </UnstyledButton>))}</Stack>}
         </> : <>
-          <SignInForm submitLabel={`Open ${chosen.name}`} onSignedIn={() => { session.setCompany(String(chosen.id)); window.location.href = '/admin/' }} />
+          <SignInForm submitLabel={`Open ${chosen.name}`} companyId={chosen.id} onSignedIn={() => { session.setCompany(String(chosen.id)); window.location.href = '/admin/' }} />
           <Button variant="subtle" size="xs" mt="sm" onClick={() => setChosen(null)}>← Choose another company</Button>
         </>}
       </Modal>

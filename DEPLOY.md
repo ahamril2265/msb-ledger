@@ -26,7 +26,7 @@ Pick one.
 $env:DATABASE_URL = [Net.NetworkCredential]::new("", (Read-Host -AsSecureString "Neon DIRECT connection string")).Password
 cd E:\MSB\msb-ledger\backend; python seed_sample.py --empty --yes
 ```
-Run it again any time to reset to an empty system. Once set up, the owner can also do this from the site: *Settings → Backup & reset → Reset everything* (take a backup first).
+Run it again any time to reset to an empty system. From the site, *Settings → Backup & reset → Reset everything* deletes the signed-in owner's own companies and logins (take a backup first). When no other owner is left, the system is empty again; if there are several, each owner resets their own, or use the command above.
 
 **Sample data instead:** the same command without `--empty` fills Neon with two companies of made-up customers, products and three months of activity (takes about 25 minutes over the internet).
 
@@ -71,7 +71,7 @@ python set_password.py --reset-mfa owner
 |---|---|
 | `DATABASE_URL` | The limited login's connection string from step 3 (or Neon's **pooled** one) |
 | `MSB_SECRET` | A long random string; the app refuses to start without it. Don't change it later: that signs everyone out and breaks their two-step codes. Make one in PowerShell: `-join ((1..48) | % { [char](Get-Random -Min 33 -Max 127) })` |
-| `MSB_SETUP_CODE` | Another random string, 16+ characters: `[guid]::NewGuid().ToString('N')`. Asked for only while the system is empty; without it an empty site can't be set up |
+| `MSB_SETUP_CODE` | Another random string, 16+ characters: `[guid]::NewGuid().ToString('N')`. Asked for each time someone creates a company from the start screen, because that also creates its owner's login. Without it, no company can be created there. Give it only to people who may add a company |
 | `MSB_POS_COMPANY` | `MUSTAWA` (optional, that's the default) |
 
    Or use Vercel's Neon integration, which adds `DATABASE_URL` for you.
