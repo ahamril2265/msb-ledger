@@ -2151,11 +2151,23 @@ class EditUser(BaseModel):
     reset_password: bool = False         # give them a new temporary password
 
 
+def _made_records(cur, uids):
+    """Which of these logins some record names: documents, orders, till shifts, the audit trail and so on. Read from the database's own
+    links, so a table added later counts too. Changes to their own login (password, two-step sign-in) are not records."""
+    import backup
+    links = [(t, col) for t, col, up in backup._foreign_keys(cur) if up == 'app_user' and t not in ('audit_log', 'user_session', 'known_device')]
+    q = ["SELECT user_id uid FROM audit_log WHERE user_id = ANY(%s) AND NOT (entity='user' AND entity_id IS NOT DISTINCT FROM user_id)"]
+    q += [f'SELECT "{col}" FROM "{t}" WHERE "{col}" = ANY(%s)' for t, col in links]
+    return {r['uid'] for r in all_(cur, ' UNION '.join(q), *[uids] * len(q))}
+
+
 @app.get('/api/users')
 def list_users(c: Ctx = Depends(ctx)):
     _owner(c)
     with tx() as cur:
         rows = all_(cur, "SELECT id, username, full_name, role, active, mfa_on, mfa_waived FROM app_user WHERE id=%s OR owner_id=%s ORDER BY active DESC, role, username", c.boss, c.boss)
+        used = _made_records(cur, [r['id'] for r in rows])
+    for r in rows: r['can_delete'] = r['id'] != c.boss and r['id'] not in used
     return {'users': rows, 'roles': ROLE_NAMES, 'portals': {r: [p for p, roles in PORTALS.items() if r in roles] for r in ROLE_NAMES}}
 
 
@@ -2193,6 +2205,26 @@ def edit_user(uid: int, b: EditUser, c: Ctx = Depends(ctx)):
         pw = _temp_password(cur, uid) if b.reset_password else None
         engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'edit', {'username': u['username'], 'role': b.role, 'role_was': u['role'], 'active': b.active, 'active_was': u['active'], 'password_reset': b.reset_password})
     return {'ok': True, 'login': _handout([(u['username'], b.role, pw)])[0] if pw else None}
+
+
+@app.delete('/api/users/{uid}')
+def delete_user(uid: int, c: Ctx = Depends(ctx)):
+    """For a login made by mistake. Once someone has made a record, the login stays (switched off), so the history keeps their name."""
+    _owner(c)
+    if uid == c.user['id']: raise Rule("You can't delete your own login. Settings → Backup & reset removes it with everything you own.")
+    kept = "This person has already made records here, so their login can't be deleted. Switch it off instead: they can't sign in, and your history keeps their name."
+    try:
+        with tx() as cur:
+            u = one(cur, "SELECT id, username, full_name, role FROM app_user WHERE id=%s AND owner_id=%s FOR UPDATE", uid, c.boss)
+            if not u: raise HTTPException(404)
+            if _made_records(cur, [uid]): raise Rule(kept)
+            # what they did to their own login moves into the entry about the deletion, so the audit trail loses nothing
+            own = all_(cur, "DELETE FROM audit_log WHERE user_id=%s RETURNING at, action", uid)
+            cur.execute("DELETE FROM app_user WHERE id=%s", (uid,))      # also ends their sessions
+            engine.audit(cur, c.cid, c.user['id'], 'user', uid, 'delete', {'username': u['username'], 'full_name': u['full_name'], 'role': u['role'], 'own_changes': sorted(own, key=lambda x: x['at'])})
+    except psycopg.IntegrityError:           # they made one at this very moment: the database keeps the login
+        raise Rule(kept)
+    return {'ok': True}
 
 
 @app.post('/api/users/{uid}/mfa-reset')

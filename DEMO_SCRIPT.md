@@ -130,7 +130,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 
 ## 9. Running it as a real business (1.5 min)
 
-- **Users & logins:** *New login* creates a cashier, shows a temporary password once and says which page they sign in at. The cashier chooses their own password at the first sign-in, so the owner never knows it. Switching a login off signs that person out at their next click.
+- **Users & logins:** *New login* creates a cashier, shows a temporary password once and says which page they sign in at. The cashier chooses their own password at the first sign-in, so the owner never knows it. Switching a login off signs that person out at their next click. A login made by mistake can be deleted, as long as it hasn't made any records.
 - **Chart of accounts:** *New account* (for example 1030 Bank - Baiduri, marked as a bank account, so it appears in the payment screens). Open an account to rename, recode, switch off (at a zero balance) or delete it (if never used). The main bank account explains that the posting rules use it, so it can only be renamed.
 - **Live updates:** open the dashboard on a second device (or a second browser), ring up a till sale on the first; within 20 seconds the dashboard and lists update without a refresh.
 - **Settings:** company details and defaults are editable; *Period lock* closes a month.

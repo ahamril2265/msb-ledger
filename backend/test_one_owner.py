@@ -188,6 +188,49 @@ def logins():
     check('...while the other owner still sees one', len(c.get('/api/me', headers=A['h']).json()['companies']) == 1)
 
 
+def deleting():
+    """A login made by mistake can be deleted; one that has made any record cannot."""
+    users = lambda H=None: {x['username']: x for x in c.get('/api/users', headers=H or B['h']).json()['users']}
+    gone = lambda uid, H=None: c.delete(f'/api/users/{uid}', headers=H or B['h'])
+    def made(name, role):
+        r = kit.add_login(c, B['h'], name, role); assert r.status_code == 200, r.text
+        return r.json()['id']
+    u = users(); check('the list says who can be deleted: not the owner', u['bob']['can_delete'] is False and u['store2']['can_delete'] is True, {k: v['can_delete'] for k, v in u.items()})
+    i = made('mistyped', 'sales'); h = kit.sign_in(c, 'mistyped'); r = c.put('/api/me/password', headers=h, json={'current': PW_KIT, 'new': 'copper lantern drifting 4'}); assert r.status_code == 200, r.text
+    h = kit.sign_in(c, 'mistyped', 'copper lantern drifting 4'); check('setting: they signed in and chose a password', c.get('/api/me', headers=h).status_code == 200)
+    check('only the owner can delete a login', [gone(i, {**S[x], 'X-Company': str(B['cid'])}).status_code for x in STAFF2 if x not in ('ali2', 'siti2', 'till12')] == [403] * 3)
+    check("another owner cannot", gone(i, A['h']).status_code == 404 and 'mistyped' in users())
+    r = gone(i); check('a login that made no records is deleted', r.status_code == 200 and 'mistyped' not in users(), r.text)
+    check('...is signed out at once, and cannot sign in again', c.get('/api/me', headers=h).status_code == 401 and kit.login(c, 'mistyped', 'copper lantern drifting 4').status_code == 401)
+    with tx() as cur: a = one(cur, "SELECT user_id, detail FROM audit_log WHERE entity='user' AND entity_id=%s AND action='delete'", i)
+    check('...and the audit trail says who deleted what, with what that login had changed', a and a['user_id'] == B['uid'] and a['detail']['username'] == 'mistyped' and [x['action'] for x in a['detail']['own_changes']] == ['password_change'], a)
+    check('...a second try finds nothing', gone(i).status_code == 404)
+    j = made('mistyped', 'cashier'); check('...and the username is free again', j != i and gone(j).status_code == 200)
+    r = gone(B['uid']); check('the owner cannot delete themselves', r.status_code == 400 and 'own login' in r.text, r.text)
+    # one login for each kind of record that can name it
+    import backup
+    with tx() as cur: links = sorted((t, col) for t, col, up in backup._foreign_keys(cur) if up == 'app_user' and t not in ('user_session', 'known_device', 'audit_log'))
+    k = made('worker', 'field_sales'); hk = {**kit.sign_in(c, 'worker'), 'X-Company': str(B['cid'])}
+    r = c.post('/api/requests', headers=hk, json={'customer_id': B['cust'], 'lines': [{'item_id': B['item'], 'qty': 1, 'unit_price': 3}]}); assert r.status_code == 200, r.text
+    r = gone(k); check('someone who submitted an order is kept', r.status_code == 400 and 'Switch it off instead' in r.text and users()['worker']['can_delete'] is False, r.text)
+    look, main._made_records = main._made_records, lambda cur, uids: set()      # as if the order had come in just after we looked
+    try: r = gone(k)
+    finally: main._made_records = look
+    check('...also when the order arrives at the very moment of deleting', r.status_code == 400 and 'Switch it off instead' in r.text and c.get('/api/me', headers=hk).status_code == 200, r.text)
+    kept = []
+    for t, col in links:                             # put the name on an existing record, look, and take it off again
+        n = made('probe', 'sales')
+        with tx() as cur:
+            row = one(cur, f'SELECT ctid::text c, "{col}" was FROM "{t}" LIMIT 1')
+            if row: cur.execute(f'UPDATE "{t}" SET "{col}"=%s WHERE ctid=%s::tid', (n, row['c']))
+            x = main._made_records(cur, [n]); cur.connection.rollback()
+        kept.append((t, col, bool(row), n in x)); assert gone(n).status_code == 200
+    check(f'every one of the {len(links)} places that can name a login is looked at', len(links) >= 8 and all(seen for _, _, there, seen in kept if there), [x for x in kept if x[2] and not x[3]])
+    check('...with a real record tried in most of them', sum(there for *_, there, _ in kept) >= 6, [x[:2] for x in kept if not x[2]])
+    c.put(f'/api/users/{k}', headers=B['h'], json={'full_name': 'worker', 'role': 'field_sales', 'active': False}); check('...and can still be switched off', users()['worker']['active'] is False and c.get('/api/me', headers=hk).status_code == 401)
+    r = c.get('/api/admin/backup', headers=B['h']); check('a backup still downloads afterwards', r.status_code == 200 and 'mistyped' in r.text, r.text[:200])
+
+
 def confirm(d, user): assert c.post('/api/me/confirm', headers=d['h'], json={'password': PW, 'code': kit.code(user)}).status_code == 200
 
 
@@ -202,7 +245,7 @@ def backups():
     confirm(A, 'alice'); confirm(B, 'bob')
     with tx() as cur: hash_a = str(all_(cur, "SELECT * FROM app_user WHERE id=%s OR owner_id=%s ORDER BY id", A['uid'], A['uid']))
     ba, bb = c.get('/api/admin/backup', headers=A['h']), c.get('/api/admin/backup', headers=B['h'])
-    check("a backup holds the owner's own companies and logins only", 'BETA' in bb.text and 'ALPHA' not in bb.text and 'alice' not in bb.text and {x['username'] for x in bb.json()['tables']['app_user']} == {'bob', 'extra'} | set(STAFF2)
+    check("a backup holds the owner's own companies and logins only", 'BETA' in bb.text and 'ALPHA' not in bb.text and 'alice' not in bb.text and {x['username'] for x in bb.json()['tables']['app_user']} == {'bob', 'extra', 'worker'} | set(STAFF2)
           and bb.json()['summary']['companies'] == ['Beta Trading', 'Beta Second'] and 'ALPHA' in ba.text and 'BETA' not in ba.text, bb.json()['summary'])
     ba, bb = ba.json(), bb.json(); alice = belongings(A['uid'])
     with tx() as cur: count = lambda d: {t: len(r) for t, r in d['tables'].items()}; whole, a, b = count(backup.dump(cur)), count(backup.dump(cur, A['uid'])), count(backup.dump(cur, B['uid']))
@@ -261,7 +304,7 @@ try:
     with tx() as cur: cur.execute(open(os.path.join(HERE, 'schema.sql')).read())
     import datetime, testkit as kit, main
     upgrade()
-    c = kit.client(main.app); PW = 'violet kettle marching 9'; TODAY = datetime.date.today(); STAFF2 = [x + '2' for x in STAFF]
+    c = kit.client(main.app); PW = 'violet kettle marching 9'; PW_KIT = kit.PW; TODAY = datetime.date.today(); STAFF2 = [x + '2' for x in STAFF]
     r = setup('Alpha Trading', 'alice'); assert r.status_code == 200, r.text
     def person(d, r, user, tag):
         kit.enrol(user); H = kit.sign_in(c, user, PW); d.update(uid=r['user']['id'], **fill(H, r['id'], tag)); confirm(d, user)
@@ -271,7 +314,7 @@ try:
     person(B, {'id': b['id'], 'user': {'id': b['owner_id']}}, 'bob', 'BETA')
     kit.set_passwords(*STAFF, *STAFF2); S = {u: kit.sign_in(c, u) for u in (*STAFF, *STAFF2)}
     import time
-    for t in (apart, logins, backups): t0 = time.time(); t(); print(f'        ({t.__name__}: {time.time() - t0:.0f}s)')
+    for t in (apart, logins, deleting, backups): t0 = time.time(); t(); print(f'        ({t.__name__}: {time.time() - t0:.0f}s)')
 finally:
     for n, ok, d in R: print(('  ok   ' if ok else '  FAIL ') + n + (f'\n         -> {d}' if d else ''))
     print(f'{sum(o for _, o, _ in R)}/{len(R)} passed, {sum(not o for _, o, _ in R)} failed')

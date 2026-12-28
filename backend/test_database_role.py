@@ -38,6 +38,7 @@ def run():
     r = c.post('/api/documents', headers=P, json={'doc_type': 'IV', 'doc_date': '2026-12-20', 'customer_id': cu, 'post': True, 'lines': [{'item_id': it, 'qty': 1, 'unit_price': 5}]})
     check('it can sell', r.status_code == 200, r.text)
     r = c.post('/api/users', headers=O, json={'username': 'extra', 'full_name': 'E', 'role': 'sales'}); check('it can create a login', r.status_code == 200, r.text)
+    r = c.post('/api/users', headers=O, json={'username': 'mistake', 'full_name': 'M', 'role': 'sales'}); r = c.delete(f"/api/users/{r.json()['id']}", headers=O); check('...and delete an unused one', r.status_code == 200, r.text)
     b = c.get('/api/admin/backup', headers=O); check('it can make a backup', b.status_code == 200, b.text[:200])
     data = b.json(); check('sign-in records and system records stay out of backups', not {'login_attempt', 'system_log', 'rate_limit', 'schema_version', 'user_session', 'known_device'} & set(data['tables']))
     check('it can delete a company', c.post('/api/company/delete', headers={**O, 'X-Company': str(cos[1]['id'])}, json={'confirm_name': cos[1]['name']}).status_code == 200)
