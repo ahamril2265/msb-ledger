@@ -144,3 +144,20 @@ CREATE INDEX IF NOT EXISTS stock_move_location ON stock_move (location_id, item_
 INSERT INTO stock_location (company_id, name, is_default) SELECT id, 'Main', true FROM company ON CONFLICT DO NOTHING;
 UPDATE stock_move m SET location_id = l.id FROM stock_location l WHERE m.location_id IS NULL AND l.company_id = m.company_id AND l.is_default;
 UPDATE document d SET location_id = m.location_id FROM stock_move m WHERE d.location_id IS NULL AND m.document_id = d.id;
+
+-- Print templates: the company's letterhead, and how each report, document and till receipt looks on paper (appearance only, never figures)
+CREATE TABLE IF NOT EXISTS letterhead (
+  company_id int PRIMARY KEY REFERENCES company,
+  logo text,                                 -- a small PNG or JPEG as a data: address
+  options jsonb NOT NULL DEFAULT '{}'
+);
+CREATE TABLE IF NOT EXISTS print_template (
+  id serial PRIMARY KEY, company_id int NOT NULL REFERENCES company,
+  kind text NOT NULL, name text NOT NULL, is_default boolean NOT NULL DEFAULT false,
+  design jsonb NOT NULL,
+  updated_by int REFERENCES app_user, updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS print_template_name ON print_template (company_id, kind, lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS print_template_default ON print_template (company_id, kind) WHERE is_default;
+-- a final audit pack also keeps the company details and logo it was issued with
+ALTER TABLE audit_pack ADD COLUMN IF NOT EXISTS company_info jsonb;

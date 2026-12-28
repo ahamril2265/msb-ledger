@@ -1,4 +1,4 @@
-# MSB Ledger: demo script for the judges (about 16 minutes)
+# MSB Ledger: demo script for the judges (about 18 minutes)
 
 **Site:** https://msb-ledger.vercel.app. It works on a laptop, a tablet (the till has a touch mode) and a phone (the field-sales page).
 
@@ -95,7 +95,7 @@ Open `/pos`, sign in as `till1` and choose a password when asked. The till sells
 2. **Open the counter:** tap **1 5 0** on the number pad for a B$ 150 float. No on-screen keyboard appears. *Sell stock from* already says **Shop**, so the till only reduces the shop's stock.
 3. **Ringing up:** product tiles fill the screen, filtered by category. Tap *Test Bag 10x13* **twice**. In the bill on the right, use the big **−/+** buttons, or select a line and tap **QTY** to type a quantity on the pad.
 4. **Barcode scanner:** without tapping the search box, scan `299990000011` (a USB or Bluetooth scanner types it). The item is added, and no on-screen keyboard pops up.
-5. **PAY:** choose Cash, tap the amount handed over on the pad (or a quick note button), and the change shows. *Complete bill* prints a till-sized receipt.
+5. **PAY:** choose Cash, tap the amount handed over on the pad (or a quick note button), and the change shows. *Complete bill* shows the receipt, and *Print* prints it at till-roll size.
 6. **Keyboard mode:** tap *Keyboard mode* to show the SQL-POS-style grid. Type `10*T1013` + Enter to add 10 at once. Keys: F2 products, F4 hold, F10 pay.
 7. **Close counter:**
    - the summary lists sales per payment type and the cash expected;
@@ -119,7 +119,16 @@ The figures follow from the steps above. If the till sold **N packets** of T1013
 
 The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's opening float is drawer cash, not a bookkeeping entry, so it doesn't appear here. In *Stock by location*, pick one location or a past date, and click **Excel** to download it.
 
-## 8. Running it as a real business (1.5 min)
+## 8. Your own look: letterhead and templates (1.5 min)
+
+1. **Settings → Templates → Letterhead:** *Add a logo* (any PNG or JPEG), type a line under the name, and *Save letterhead*. The preview beside it changes as you type. Switch it to *Till receipt* to see the same logo there.
+2. Open the invoice from step 5 and click **Print**. The window shows the exact pages, now with the letterhead. Click **Design your own**.
+3. **Options:** change the colour and the table style. Under *Columns*, untick *Discount* and rename *Item*. Under *Words*, add a signature line.
+4. **Drag and drop:** drag the totals somewhere else, resize them, then press Ctrl+Z to undo. *Field* adds anything the system knows, such as the due date.
+5. Name it, tick *Use as the default* and save. Print the invoice again: it uses the new template.
+6. **The point for the judges:** a template changes the look, never the figures. Hide the *Profit* column of *Sales & profit by item* and the printed page says *"Not shown: Profit."*
+
+## 9. Running it as a real business (1.5 min)
 
 - **Users & logins:** *New login* creates a cashier, shows a temporary password once and says which page they sign in at. The cashier chooses their own password at the first sign-in, so the owner never knows it. Switching a login off signs that person out at their next click.
 - **Chart of accounts:** *New account* (for example 1030 Bank - Baiduri, marked as a bank account, so it appears in the payment screens). Open an account to rename, recode, switch off (at a zero balance) or delete it (if never used). The main bank account explains that the posting rules use it, so it can only be renamed.
@@ -129,7 +138,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 - **Delete this company:** you type the company's name to confirm.
 - **A second company:** company picker → *+ Set up a new company…* → copy the first company's chart. The picker then offers *All companies (combined)*: reports for both, with sales between the companies removed.
 
-## 9. Audit pack (1.5 min)
+## 10. Audit pack (1.5 min)
 
 1. Sidebar → **Audit pack** → *New audit pack*. The period defaults to the financial year to date. The pack holds:
    - the profit and loss and balance sheet (with last year alongside);
@@ -146,7 +155,7 @@ The balance sheet shows *"Balances: assets = liabilities + equity"*. The till's 
 5. **Finalise** (tick *lock the books up to the period end*). The pack is frozen and downloads the same forever, even if the books change. *Revise (copy)* starts a new draft.
 6. Signed in as `books`, the bookkeeper can open and download packs but sees no edit controls.
 
-## 10. Security (1 min, optional)
+## 11. Security (1 min, optional)
 
 - **Roles:** sign in to `/admin` as `till1` and you are refused and told to use `/pos`. A cashier or field salesperson can't read the dashboard, the chart of accounts or any balances.
 - **Two-step sign-in:** sign out and back in as the owner: the password alone isn't enough, and a code can't be used twice. *Download backup* or *Reset everything* asks for the password and a code again (if you signed in more than 5 minutes ago). An owner who prefers to go without can choose *Not now* at the first sign-in, or turn it off under *Settings → Security*, with the password and a code.

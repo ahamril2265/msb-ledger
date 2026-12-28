@@ -252,7 +252,7 @@ def _statement(cur, scope, party, party_id=None, date_from=None, date_to=None, *
     if not party_id: return {'rows': [], 'party': None}
     table = 'customer' if party == 'customer' else 'supplier'
     sign = 1 if party == 'customer' else -1
-    p = one(cur, f"SELECT id, code, name, account_id, company_id FROM {table} WHERE id=%s AND company_id=%s", int(party_id), scope[0])
+    p = one(cur, f"SELECT id, code, name, account_id, company_id, address, phone, {'city' if table == 'customer' else 'NULL AS city'} FROM {table} WHERE id=%s AND company_id=%s", int(party_id), scope[0])
     if not p: return {'rows': [], 'party': None}
     f, t = _d(date_from, datetime.date(1900, 1, 1)), _d(date_to, datetime.date.today())
     opening = D(one(cur, "SELECT coalesce(sum(debit-credit),0) s FROM gl_entry WHERE account_id=%s AND entry_date < %s", p['account_id'], f)['s']) * sign
@@ -271,7 +271,7 @@ def _statement(cur, scope, party, party_id=None, date_from=None, date_to=None, *
         out.append({**r, 'label': DOC_LABEL.get(r['doc_type'], r['doc_type']), 'increase': r2(amt) if amt > 0 else 0,
                     'decrease': r2(-amt) if amt < 0 else 0, 'balance': r2(run),
                     'outstanding': r['outstanding'] if r['doc_type'] in ('IV', 'DN', 'PI') else None})
-    return {'party': {'id': p['id'], 'code': p['code'], 'name': p['name']}, 'kind': party, 'from': f, 'to': t,
+    return {'party': {k: p[k] for k in ('id', 'code', 'name', 'address', 'city', 'phone')}, 'kind': party, 'from': f, 'to': t,
             'opening': r2(opening), 'closing': r2(run), 'rows': out}
 
 

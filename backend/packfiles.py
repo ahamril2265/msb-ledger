@@ -8,7 +8,7 @@ from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import BaseDocTemplate, Frame, PageTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, NextPageTemplate, KeepTogether
+from reportlab.platypus import BaseDocTemplate, Frame, Image, PageTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, NextPageTemplate, KeepTogether
 
 WIDE = {'gl', 'journals', 'debtors', 'creditors', 'edits'}          # landscape pages
 EDIT_MARK = '*'
@@ -46,6 +46,16 @@ def _date(v):
     return v.strftime('%d %B %Y')
 
 
+def _logo(url):
+    """The company's logo, at most 60 x 22 mm, or None."""
+    if not url: return None
+    import printing
+    try: raw = printing.logo_bytes(url); w, h = printing.picture(raw).size
+    except Exception: return None                 # a pack must still download if a restored logo is damaged
+    k = min(60 * mm / w, 22 * mm / h)
+    return Image(io.BytesIO(raw), width=w * k, height=h * k, hAlign='LEFT')
+
+
 # ---------------------------------------------------------------- PDF
 def pdf(meta, co, reps):
     buf = io.BytesIO()
@@ -80,7 +90,9 @@ def pdf(meta, co, reps):
     story = []
     # cover
     addr = ', '.join(x for x in (co.get('address1'), co.get('address2'), co.get('city'), co.get('country')) if x)
-    story += [Spacer(1, 40 * mm), Paragraph(co['name'], H1),
+    logo = _logo(co.get('logo'))
+    story += [Spacer(1, 12 * mm), logo, Spacer(1, 6 * mm)] if logo else [Spacer(1, 40 * mm)]
+    story += [Paragraph(co['name'], H1),
               Paragraph(' · '.join(x for x in (co.get('reg_no') and f'Registration {co["reg_no"]}', addr) if x), SUB), Spacer(1, 10 * mm),
               Paragraph(meta['title'], H2), Paragraph(f'Period: {period}', BODY),
               Paragraph(f'Status: <b>{"FINAL" if final else "DRAFT (not yet final)"}</b>' + (f', finalised by {meta.get("finalized_by_name")} on {_date(meta.get("finalized_at"))}' if final else ''), BODY),

@@ -98,6 +98,7 @@ To update a Python package, change its version in **both** `requirements.txt` an
 | `.env.example` | Every setting with its default; copy to `.env` locally |
 | `scripts/push_to_neon.ps1` | Copies the local database into Neon |
 | `backend/migrate.py` | Brings the database up to date; creates the limited login |
+| `backend/printing.py` | Checks and stores letterheads and print templates |
 | `backend/set_password.py` | Sets a login's password, or resets its two-step sign-in |
 
 The local database (`data/`) and the company files are never committed or uploaded.

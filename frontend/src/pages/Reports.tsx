@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Alert, Badge, Button, Grid, Group, NavLink, Paper, Select, Table, Text, Title } from '@mantine/core'
 import { DateInput } from '@mantine/dates'
@@ -7,6 +7,8 @@ import { notifications } from '@mantine/notifications'
 import { api, download } from '../api'
 import { useApp, fmtDate, qty, DOC_NAMES } from '../app-context'
 import { CustomerSelect, SupplierSelect } from '../components/Pickers'
+import PrintDialog from '../print/PrintDialog'
+import { reportData } from '../print/data'
 
 const REPORTS: { key: string; label: string; perm: string; dates?: string; q?: string; api?: string; party?: string }[] = [
   { key: 'profit-loss', label: 'Profit & loss', perm: 'accounting', dates: 'range' },
@@ -51,6 +53,8 @@ export default function Reports() {
     if (key !== lastKey.current) { setLoaded(null); lastKey.current = key }      // a background refresh reloads in place
     api(`/reports/${key}`, { quiet: true }).then(d => { if (lastKey.current === key) setLoaded({ k: rep.key, d }) }).catch(() => {})
   }, [rep?.key, from, to, companyId, partyId, place, cat, tick])
+  const [printing, setPrinting] = useState(false); const ready = !!data && !(rep?.party && (!partyId || companyId === 'ALL'))
+  const page = useMemo(() => printing && ready ? reportData(rep.key, rep.label, data, { symbol: (company ?? me!.companies[0]).currency_symbol, all: companyId === 'ALL', user: me!.user.full_name, places: 1, from, to }) : null, [printing, ready, data, rep?.key, companyId])
   if (!rep) return <Alert>No reports available for your role.</Alert>
   const all = companyId === 'ALL'
   const excel = async () => {
@@ -59,6 +63,7 @@ export default function Reports() {
   }
   return (
     <Grid>
+      {page && <PrintDialog kind={rep.key} data={page} company={companyId} onClose={() => setPrinting(false)} />}
       <Grid.Col span={{ base: 12, md: 3 }} className="no-print">
         <Paper withBorder radius="md" p="xs">{list.map(r => <NavLink key={r.key} label={r.label} active={r.key === rep.key} onClick={() => nav('/reports/' + r.key)} style={{ borderRadius: 8 }} />)}</Paper>
       </Grid.Col>
@@ -71,7 +76,7 @@ export default function Reports() {
             {rep.dates === 'range' && <DateInput label="From" valueFormat="DD MMM YYYY" value={new Date(from)} onChange={d => setFrom(iso(d) || yearStart(company?.fiscal_year_start))} w={150} />}
             {rep.dates && <DateInput label={rep.dates === 'range' ? 'To' : 'As at'} valueFormat="DD MMM YYYY" value={new Date(to)} onChange={d => setTo(iso(d) || iso(new Date()))} w={150} />}
             {rep.key === 'stock-by-location' && <Button variant="default" loading={busy} disabled={!data} leftSection={<IconFileSpreadsheet size={16} />} onClick={excel}>Excel</Button>}
-            <Button variant="default" leftSection={<IconPrinter size={16} />} onClick={() => window.print()}>Print</Button>
+            <Button variant="default" disabled={!ready} leftSection={<IconPrinter size={16} />} onClick={() => setPrinting(true)}>Print</Button>
           </Group>
         </Group>
         {rep.key === 'stock-by-location' && <Group mb="md" className="no-print"><StockChoices company={companyId} data={data} place={place} setPlace={setPlace} cat={cat} setCat={setCat} /></Group>}
@@ -116,7 +121,7 @@ function Section({ title, rows, total, money, sign = 1, all }: any) {
   return (
     <>
       <Table.Tr><Table.Td colSpan={3} pt="md"><Text fw={700}>{title}</Text></Table.Td></Table.Tr>
-      {rows.map((r: any, i: number) => <Table.Tr key={i}><Table.Td c="dimmed" w={130}>{r.code}</Table.Td><Table.Td>{r.name}{all && r.company ? <Text span size="xs" c="dimmed"> · {r.company}</Text> : null}</Table.Td><Table.Td className="num">{money(sign * Number(r.amount), { symbol: false })}</Table.Td></Table.Tr>)}
+      {rows.map((r: any, i: number) => <Table.Tr key={i}><Table.Td c="dimmed" w={130}>{['CUSTOMER', 'SUPPLIER'].includes(r.code) ? '' : r.code}</Table.Td><Table.Td>{r.name}{all && r.company ? <Text span size="xs" c="dimmed"> · {r.company}</Text> : null}</Table.Td><Table.Td className="num">{money(sign * Number(r.amount), { symbol: false })}</Table.Td></Table.Tr>)}
       <Table.Tr><Table.Td /><Table.Td fw={600}>Total {title.toLowerCase()}</Table.Td><Table.Td className="num" fw={700} style={{ borderTop: '1px solid #ddd' }}>{money(total)}</Table.Td></Table.Tr>
     </>
   )

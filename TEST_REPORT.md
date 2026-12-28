@@ -1,11 +1,11 @@
 # MSB Ledger: test report (16 Dec 2026)
 
-**Result: 423 of 423 automated checks pass** (26 Dec 2026), plus a browser pass over every screen with no server errors.
+**Result: 423 of 423 automated checks pass** (28 Dec 2026), plus a browser pass over every screen with no server errors.
 The full log is in [TEST_RESULTS.txt](TEST_RESULTS.txt). Re-run with:
 ```powershell
 cd E:\MSB\msb-ledger\backend; $env:MSB_DSN="host=localhost port=5434 dbname=msbledger_test user=msb"; python setup_db.py --reset; python seed_demo.py; python test_system.py
 ```
-Seven more suites, 490 checks, each on a scratch database it creates and drops: `test_first_run` (122), `test_audit_pack` (42), `test_chart_of_accounts` (32), `test_opening_balances` (32), `test_stock_locations` (86: locations on every document, transfers, the till, the report and its Excel file, old backups; after every step the places must add up to the stock and the ledger), `test_security` (146: sessions, passwords, sign-in limits, roles, audit trail, odd input, settings, two-step sign-in) and `test_database_role` (30: the app on the limited database login). Also `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
+Eight more suites, 548 checks, each on a scratch database it creates and drops: `test_first_run` (122), `test_audit_pack` (42), `test_chart_of_accounts` (32), `test_opening_balances` (32), `test_stock_locations` (86: locations on every document, transfers, the till, the report and its Excel file, old backups; after every step the places must add up to the stock and the ledger), `test_security` (146: sessions, passwords, sign-in limits, roles, audit trail, odd input, settings, two-step sign-in), `test_database_role` (30: the app on the limited database login) and `test_print_templates` (58: letterhead, templates, who may change them, odd input, backups, the audit pack's logo). `npm test` in `frontend` runs 23 more on the page layout. Also `python test_engine.py` with the same `MSB_DSN` (it needs a company with stock).
 
 The tests run on a **separate test database** (`msbledger_test`), so the demo data is untouched. The script refuses to run against any other database.
 
@@ -53,7 +53,7 @@ The tests run on a **separate test database** (`msbledger_test`), so the demo da
 Two early failures were mistakes in the tests, not the app: one expected the wrong amount for a supplier that already had bills, and one used a role that correctly isn't allowed to make delivery orders. Both tests were corrected.
 
 ## Not covered
-- **Printing** was checked only as far as the print button opening the browser's print dialog. The printed layout wasn't reviewed.
+- **Printing** was checked by letting Microsoft Edge make PDFs (28 Dec 2026): every report, the document types in the sample company, a 130-line invoice, a till receipt, dark mode, a phone and the combined view. Page count, paper size, margins and content were checked, and the pages looked at. The other document types were checked in the preview. No real printer was used, and other browsers weren't tried.
 - **Multiple users editing the same document at the same moment** wasn't tested. Each save is a single database transaction, and stock rows are locked while posting.
 - **Load and speed** with years of data weren't tested. The current data (about 5,000 documents) loads instantly.
 - **Phone screens** were checked by hand earlier, not by an automated test.

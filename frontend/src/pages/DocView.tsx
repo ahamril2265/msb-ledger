@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from 'react-router-dom'
 import { Alert, Badge, Button, Grid, Group, Paper, Table, Text, Title, Timeline, Modal, Stack } from '@mantine/core'
 import { IconArrowRight, IconPrinter, IconCheck, IconX, IconEdit } from '@tabler/icons-react'
@@ -7,12 +7,15 @@ import { useApp, DOC_NAMES, fmtDate, qty } from '../app-context'
 import { statusBadge } from './DocList'
 import { useLocations } from '../components/Locations'
 import PaymentModal from '../components/PaymentModal'
+import PrintDialog from '../print/PrintDialog'
+import { documentData } from '../print/data'
 
 export default function DocView() {
-  const { id } = useParams(); const nav = useNavigate(); const { money, company, me, can, tick } = useApp()
+  const { id } = useParams(); const nav = useNavigate(); const { money, company, me, can, tick } = useApp(); const [printing, setPrinting] = useState(false)
   const [d, setD] = useState<any>(null); const [confirm, setConfirm] = useState(false); const [paying, setPaying] = useState(false)
   const load = () => api(`/documents/${id}`).then(setD); const { all: places } = useLocations()
   useEffect(() => { load() }, [id, tick])
+  const page = useMemo(() => d && printing ? documentData(DOC_NAMES[d.doc_type], d, { symbol: company?.currency_symbol ?? '', all: false, user: me!.user.full_name, places: places.length }) : null, [d, printing, places.length])
   if (!d) return null
   const act = async (path: string, msg: string) => { await api(`/documents/${id}/${path}`, { method: 'POST' }); ok(msg); load() }
   const convert = async (to: string) => { const r = await api(`/documents/${id}/convert/${to}`, { method: 'POST' }); ok(`${DOC_NAMES[to]} ${r.doc_no} created as a draft`); nav(`/doc/${r.id}/edit`) }
@@ -23,6 +26,7 @@ export default function DocView() {
 
   return (
     <>
+      {page && <PrintDialog kind={d.doc_type} data={page} onClose={() => setPrinting(false)} />}
       <Group justify="space-between" mb="md" className="no-print">
         <Group><Title order={2}>{DOC_NAMES[d.doc_type]} {d.doc_no}</Title>{statusBadge(d)}</Group>
         <Group>
@@ -31,7 +35,7 @@ export default function DocView() {
           {d.can_convert_to.map((t: string) => <Button key={t} variant="light" rightSection={<IconArrowRight size={16} />} onClick={() => convert(t)}>Make {DOC_NAMES[t].toLowerCase()}</Button>)}
           {['IV', 'DN'].includes(d.doc_type) && d.status === 'posted' && Number(d.outstanding) > 0 && can('receipts') && <Button onClick={() => setPaying(true)}>Receive payment</Button>}
           {d.doc_type === 'PI' && d.status === 'posted' && Number(d.outstanding) > 0 && can('accounting') && <Button onClick={() => setPaying(true)}>Pay supplier</Button>}
-          <Button variant="default" leftSection={<IconPrinter size={16} />} onClick={() => window.print()}>Print</Button>
+          <Button variant="default" leftSection={<IconPrinter size={16} />} onClick={() => setPrinting(true)}>Print</Button>
           {d.status !== 'cancelled' && d.doc_type !== 'OB' && <Button variant="subtle" color="red" leftSection={<IconX size={16} />} onClick={() => setConfirm(true)}>Cancel</Button>}
         </Group>
       </Group>

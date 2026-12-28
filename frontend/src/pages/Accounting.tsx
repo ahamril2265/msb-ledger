@@ -4,10 +4,11 @@ import { ActionIcon, Alert, Badge, Button, Checkbox, FileInput, Grid, Group, Num
 import { notifications } from '@mantine/notifications'
 const notifyErr = (message: string) => notifications.show({ color: 'red', title: 'Not done', message })
 import { DateInput } from '@mantine/dates'
-import { IconBuilding, IconShieldLock, IconBuildingPlus, IconChevronRight, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
+import { IconBuilding, IconShieldLock, IconTemplate, IconBuildingPlus, IconChevronRight, IconDatabaseExport, IconDatabaseImport, IconLock, IconLockOpen, IconPlus, IconRefresh, IconTrash } from '@tabler/icons-react'
 import { api, ok, session, download as saveFile } from '../api'
 import { codeFirstFilter } from '../components/Pickers'
 import SecurityPanel from '../components/SecurityPanel'
+import TemplatesPanel from '../print/TemplatesPanel'
 import { useApp, DOC_NAMES, fmtDate, today } from '../app-context'
 
 const TYPE_NAMES: Record<string, string> = { asset: 'Assets', liability: 'Liabilities', equity: 'Equity', income: 'Income', cogs: 'Cost of sales', expense: 'Expenses' }
@@ -341,10 +342,12 @@ export function Settings() {
         <Tabs.List mb="md">
           <Tabs.Tab value="company" leftSection={<IconBuilding size={16} />}>Company</Tabs.Tab>
           <Tabs.Tab value="security" leftSection={<IconShieldLock size={16} />}>Security</Tabs.Tab>
+          {owner && <Tabs.Tab value="templates" leftSection={<IconTemplate size={16} />}>Templates</Tabs.Tab>}
           {owner && <Tabs.Tab value="backup" leftSection={<IconDatabaseExport size={16} />}>Backup & reset</Tabs.Tab>}
         </Tabs.List>
         <Tabs.Panel value="company">{companyId === 'ALL' || !company ? <Alert>Choose one company at the top first.</Alert> : <CompanySettings />}</Tabs.Panel>
         <Tabs.Panel value="security"><SecurityPanel /></Tabs.Panel>
+        {owner && <Tabs.Panel value="templates">{companyId === 'ALL' || !company ? <Alert>Choose one company at the top first. Each company has its own letterhead and templates.</Alert> : <TemplatesPanel key={companyId} company={companyId} />}</Tabs.Panel>}
         {owner && <Tabs.Panel value="backup"><BackupReset /></Tabs.Panel>}
       </Tabs>
     </>

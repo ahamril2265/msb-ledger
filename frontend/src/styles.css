@@ -47,8 +47,8 @@ body { background: #f6f7f9; color: var(--text-primary); }
 .receipt-rule { border-top: 1px dashed #999; margin: 6px 0; }
 @media (max-width: 760px) { .pos-body { flex-direction: column; } .pos-right { width: 100%; max-width: none; height: 55vh; } }
 @media print {
-  body:has(.pos-root) * { visibility: hidden; }
-  body:has(.pos-root) .receipt-print, body:has(.pos-root) .receipt-print * { visibility: visible; }
+  body:has(.pos-root):not(:has(> .print-root)) * { visibility: hidden; }          /* the counter closing report; receipts print from .print-root */
+  body:has(.pos-root):not(:has(> .print-root)) .receipt-print, body:has(.pos-root):not(:has(> .print-root)) .receipt-print * { visibility: visible; }
   .receipt-print { position: absolute; left: 0; top: 0; width: 72mm; }
 }
 
@@ -111,3 +111,33 @@ body { background: #f6f7f9; color: var(--text-primary); }
   border: 1px solid var(--mantine-color-default-border); border-radius: 8px; background: var(--mantine-color-default); }
 .pos-denom { border: 1px solid var(--mantine-color-default-border); border-radius: 8px; padding: 2px 6px; }
 @media (max-width: 760px) { .pos-body.touch .pos-right { width: 100%; height: 50vh; } .pos-fnbar.touch { grid-template-columns: repeat(4, 1fr); } }
+
+/* ---------- printed pages (src/print): the same pages are shown in the preview and sent to the printer ---------- */
+.print-page { position: relative; box-sizing: border-box; background: #fff; color: #000; overflow: hidden; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.print-paper { margin: 0 auto 16px; background: #fff; box-shadow: 0 1px 10px rgba(0, 0, 0, .25); overflow: hidden; }
+.print-measure, .print-root { position: fixed; left: -20000px; top: 0; visibility: hidden; pointer-events: none; }
+.print-stamp { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%) rotate(-32deg); font-weight: 800; letter-spacing: .08em; color: rgba(200, 30, 30, .13); white-space: nowrap; pointer-events: none; }
+@media print {
+  body:has(> .print-root) > *:not(.print-root) { display: none !important; }
+  body:has(> .print-root) { background: #fff !important; margin: 0; }
+  .print-root { position: static; visibility: visible; }
+  .print-root .print-page { break-after: page; }
+  .print-root .print-page:last-child { break-after: auto; }
+}
+
+/* ---------- template designer: boxes on a page ---------- */
+.dz-box { position: absolute; box-sizing: border-box; cursor: move; touch-action: none; user-select: none; -webkit-user-select: none; outline: 1px dashed rgba(37, 125, 224, .35); outline-offset: 0; }
+.dz-box:hover { outline-color: rgba(37, 125, 224, .9); }
+.dz-box.over { outline: 1px dashed #e67700; }
+.dz-box.on, .dz-box:focus-visible { outline: 2px solid #257de0; z-index: 2; }
+.dz-box.frame:not(.on) { z-index: 0; }
+.dz-empty { position: absolute; inset: 0; overflow: hidden; font: italic 11px Arial, sans-serif; color: #868e96; white-space: pre-line; }
+.dz-h { position: absolute; width: 11px; height: 11px; background: #fff; border: 2px solid #257de0; border-radius: 3px; touch-action: none; z-index: 3; }
+.dz-h.r { right: -6px; top: calc(50% - 6px); cursor: ew-resize; }
+.dz-h.b { bottom: -6px; left: calc(50% - 6px); cursor: ns-resize; }
+.dz-h.c { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.dz-guide { position: absolute; background: #f03e9a; z-index: 4; pointer-events: none; }
+.dz-edge { position: absolute; left: 0; right: 0; bottom: -5px; height: 10px; cursor: ns-resize; touch-action: none; z-index: 1; border-bottom: 1px dashed #adb5bd; margin-bottom: 5px; }
+.dz-edge span { position: absolute; right: 0; bottom: -7px; font: 10px Arial, sans-serif; color: #868e96; background: #fff; padding-left: 4px; }
+.dz-table { opacity: .55; pointer-events: none; padding: 8px 0; }
+.template-stage { background: light-dark(#e6e9ee, #141517); border-radius: 8px; padding: 16px; max-height: calc(100vh - 230px); min-height: 420px; overflow: auto; }

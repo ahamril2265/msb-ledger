@@ -12,6 +12,9 @@ import { CustomerSelect } from '../components/Pickers'
 import ThemeToggle from '../components/ThemeToggle'
 import { TwoStepModal } from '../components/TwoStep'
 import { OpenCounter, CashMove, CloseCounter, ZReport } from '../components/PosShift'
+import { PagesPreview, PrintRoot, usePages, type Job } from '../print/Sheet'
+import { designFor, printPages, usePrintSetup } from '../print/setup'
+import { receiptData } from '../print/data'
 import NumPad from '../components/NumPad'
 import { stockAt } from '../components/Locations'
 import { useTouchMode } from '../components/touch'
@@ -504,38 +507,22 @@ function Payment({ opened, total, paytypes, onClose, onPaid, touch }: { opened: 
 }
 
 function Receipt({ r, onClose }: { r: any; onClose: () => void }) {
-  const { money } = useApp()
-  return (
-    <Modal opened={!!r} onClose={onClose} size="sm" centered withCloseButton={false}>
-      {r && <>
-        <div className="receipt-print">
-          <Text ta="center" fw={800}>{r.company}</Text>
-          <Text ta="center" size="xs">Cash sale {r.doc_no} · Counter C1</Text>
-          <Text ta="center" size="xs">{new Date(r.posted_at).toLocaleString('en-GB')} · {r.cashier}</Text>
-          {r.customer && <Text ta="center" size="xs">Customer: {r.customer}</Text>}
-          {r.status === 'cancelled' && <Text ta="center" fw={800} c="red">*** VOIDED ***</Text>}
-          <div className="receipt-rule" />
-          <Table fz="xs" verticalSpacing={2} horizontalSpacing={2}><Table.Tbody>
-            {r.lines.map((l: any, i: number) => <Table.Tr key={i}><Table.Td>{l.description}<br /><Text span size="xs" c="dimmed">{fq(l.qty)} {l.uom} × {Number(l.unit_price).toFixed(2)}{Number(l.discount) ? ` − ${Number(l.discount).toFixed(2)}` : ''}</Text></Table.Td>
-              <Table.Td className="num">{Number(l.amount).toFixed(2)}</Table.Td></Table.Tr>)}
-          </Table.Tbody></Table>
-          <div className="receipt-rule" />
-          {Number(r.discount) > 0 && <Group justify="space-between"><Text size="sm">You saved</Text><Text size="sm">{money(r.discount)}</Text></Group>}
-          <Group justify="space-between"><Text fw={800}>TOTAL</Text><Text fw={800}>{money(r.total)}</Text></Group>
-          {r.payments.map((p: any, i: number) => <Group key={i} justify="space-between"><Text size="sm">{p.name}{p.reference ? ` (${p.reference})` : ''}</Text><Text size="sm">{money(p.amount)}</Text></Group>)}
-          {r.payments.some((p: any) => p.kind === 'cash') && <><Group justify="space-between"><Text size="sm">Cash received</Text><Text size="sm">{money(r.tendered)}</Text></Group>
-            <Group justify="space-between"><Text size="sm" fw={700}>Change</Text><Text size="sm" fw={700}>{money(r.change)}</Text></Group></>}
-          <div className="receipt-rule" />
-          <Text ta="center" size="xs">Thank you! Please come again.</Text>
-        </div>
-        {Number(r.change) > 0 && <Text ta="center" mt="md" fw={800} size="xl" c="teal">Give change: {money(r.change)}</Text>}
-        <Group grow mt="md">
-          <Button variant="default" leftSection={<IconPrinter size={18} />} onClick={() => window.print()}>Print</Button>
-          <Button onClick={onClose} data-autofocus>Next bill <Kbd ml="sm">Enter</Kbd></Button>
-        </Group>
-      </>}
-    </Modal>
-  )
+  return <Modal opened={!!r} onClose={onClose} size="sm" centered withCloseButton={false}>{r && <ReceiptPaper r={r} onClose={onClose} />}</Modal>
+}
+/** The receipt as it prints, with the company's own till receipt template if there is one. */
+function ReceiptPaper({ r, onClose }: { r: any; onClose: () => void }) {
+  const { money, me } = useApp(); const { setup } = usePrintSetup()
+  const job = useMemo<Job | null>(() => setup ? { kind: 'RECEIPT', design: designFor(setup, 'RECEIPT', null).design, data: receiptData(r, { symbol: r.currency_symbol ?? setup.company.currency_symbol, all: false, user: me!.user.full_name, places: 1 }), setup, user: me!.user.full_name } : null, [setup, r])
+  const s = usePages(job)
+  return <>
+    {s.measurer}<PrintRoot pages={s.pages} w={s.w} h={s.h} />
+    <div style={{ maxHeight: '56vh', overflow: 'auto', background: 'light-dark(#e6e9ee, #141517)', borderRadius: 8, padding: 12 }}><PagesPreview pages={s.pages} w={s.w} h={s.h} max={1.05} /></div>
+    {Number(r.change) > 0 && <Text ta="center" mt="md" fw={800} size="xl" c="teal">Give change: {money(r.change)}</Text>}
+    <Group grow mt="md">
+      <Button variant="default" leftSection={<IconPrinter size={18} />} disabled={!s.pages} onClick={() => printPages(`Receipt ${r.doc_no}`)}>Print</Button>
+      <Button onClick={onClose} data-autofocus>Next bill <Kbd ml="sm">Enter</Kbd></Button>
+    </Group>
+  </>
 }
 
 /** Touch mode: product buttons by category (SQL-POS touch screen). */

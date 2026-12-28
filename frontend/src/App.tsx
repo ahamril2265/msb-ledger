@@ -1,3 +1,4 @@
+import TemplateEditor from './print/TemplateEditor'
 import { useEffect, useState } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
 import { Box, Button, Center, Loader, Paper, Stack, Text, Title } from '@mantine/core'
@@ -107,6 +108,7 @@ export default function App() {
         <Route path="/bank" element={<BankRec />} />
         <Route path="/opening-balances" element={<OpeningBalances />} />
         <Route path="/settings" element={<Settings />} />
+        <Route path="/settings/template/:id" element={<TemplateEditor />} />
         <Route path="/open" element={<OpenCompany />} />
         <Route path="/audit" element={['admin', 'bookkeeper'].includes(me.user.role) ? <AuditPacks /> : <Navigate to={home} replace />} />
         <Route path="/audit/:id" element={['admin', 'bookkeeper'].includes(me.user.role) ? <AuditPackView /> : <Navigate to={home} replace />} />

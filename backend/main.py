@@ -15,7 +15,7 @@ import psycopg, pydantic
 from typing_extensions import TypedDict
 from db import tx, one, all_, D, r2, Rule
 import engine, importer, mfa, reports
-import migrate, passwords
+import migrate, passwords, printing
 from passwords import RETIRED, new_password, hash_password
 
 
@@ -1198,6 +1198,9 @@ def list_docs(type: str, q: str = '', status: str = '', open_only: bool = False,
 def get_doc(doc_id: int, c: Ctx = Depends(company)):
     with tx() as cur:
         d = one(cur, """SELECT d.*, cu.name customer_name, cu.code customer_code, s.name supplier_name, s.code supplier_code,
+                        coalesce(cu.address, s.address) party_address, cu.city party_city, coalesce(cu.phone, s.phone) party_phone,
+                        coalesce(cu.credit_term_days, s.credit_term_days) terms_days,
+                        (SELECT name FROM account a WHERE a.id=d.bank_account_id) bank_account_name, (SELECT name FROM account a WHERE a.id=d.to_account_id) to_account_name,
                         (SELECT doc_no FROM document x WHERE x.id=d.source_doc_id) source_no, u.full_name created_by_name,
                         (SELECT name FROM stock_location l WHERE l.id=d.location_id) location_name, (SELECT name FROM stock_location l WHERE l.id=d.to_location_id) to_location_name
                         FROM document d LEFT JOIN customer cu ON cu.id=d.customer_id LEFT JOIN supplier s ON s.id=d.supplier_id
@@ -2023,6 +2026,97 @@ def put_profile(b: CompanyProfile, c: Ctx = Depends(company)):
     return {'ok': True}
 
 
+# ---------------- letterhead and print templates ----------------
+@app.get('/api/print/setup')
+def print_setup(c: Ctx = Depends(company)):
+    """Everything needed to print: company details, letterhead and templates. Everyone who can print needs it; it holds no figures."""
+    with tx() as cur:
+        co = one(cur, "SELECT name, reg_no, tax_no, address1, address2, city, district, postcode, country, phone, email, website, currency_symbol FROM company WHERE id=%s", c.cid)
+        lh = one(cur, "SELECT logo, options FROM letterhead WHERE company_id=%s", c.cid)
+        ts = all_(cur, "SELECT id, kind, name, is_default, design, updated_at FROM print_template WHERE company_id=%s ORDER BY kind, lower(name)", c.cid)
+    return {'company': co, 'letterhead': {**printing.Letterhead().model_dump(), **((lh and lh['options']) or {}), 'logo': lh and lh['logo']},
+            'templates': ts, 'can_edit': c.role == 'admin'}
+
+
+@app.put('/api/print/letterhead')
+def save_letterhead(b: printing.Letterhead, c: Ctx = Depends(company)):
+    import json
+    _owner(c)
+    logo = printing.check_logo(b.logo)
+    with tx() as cur:
+        old = one(cur, "SELECT logo FROM letterhead WHERE company_id=%s", c.cid)
+        cur.execute("INSERT INTO letterhead(company_id, logo, options) VALUES (%s,%s,%s) ON CONFLICT (company_id) DO UPDATE SET logo=excluded.logo, options=excluded.options",
+                    (c.cid, logo, json.dumps(b.model_dump(exclude={'logo'}))))
+        engine.audit(cur, c.cid, c.user['id'], 'letterhead', c.cid, 'update', {'logo_changed': (old and old['logo']) != logo})
+    return {'ok': True}
+
+
+def _template(cur, c, tid):
+    t = one(cur, "SELECT * FROM print_template WHERE id=%s AND company_id=%s", tid, c.cid)
+    if not t: raise HTTPException(404, 'That template no longer exists.')
+    return t
+
+
+def _save_template(cur, c, b, tid=None):
+    import json
+    printing.check(b); name = b.name.strip()
+    cur.execute("SELECT pg_advisory_xact_lock(724002, %s)", (c.cid,))                # one change at a time, so there is never more than one default
+    if one(cur, "SELECT 1 FROM print_template WHERE company_id=%s AND kind=%s AND lower(name)=lower(%s) AND id<>%s", c.cid, b.kind, name, tid or 0):
+        raise Rule(f'There is already a template called "{name}" for this. Choose another name.')
+    if b.is_default: cur.execute("UPDATE print_template SET is_default=false WHERE company_id=%s AND kind=%s AND id<>%s", (c.cid, b.kind, tid or 0))
+    design = json.dumps(b.design.model_dump())
+    if tid:
+        cur.execute("UPDATE print_template SET name=%s, design=%s, is_default=%s, updated_by=%s, updated_at=now() WHERE id=%s", (name, design, b.is_default, c.user['id'], tid))
+    else:
+        if one(cur, "SELECT count(*) n FROM print_template WHERE company_id=%s", c.cid)['n'] >= printing.MAX_TEMPLATES: raise Rule('There are too many templates. Delete some you no longer use.')
+        tid = one(cur, "INSERT INTO print_template(company_id,kind,name,design,is_default,updated_by) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id", c.cid, b.kind, name, design, b.is_default, c.user['id'])['id']
+    return tid
+
+
+@app.post('/api/print/templates')
+def new_template(b: printing.TemplateIn, c: Ctx = Depends(company)):
+    _owner(c)
+    with tx() as cur:
+        tid = _save_template(cur, c, b)
+        engine.audit(cur, c.cid, c.user['id'], 'print_template', tid, 'create', {'kind': b.kind, 'name': b.name.strip(), 'default': b.is_default})
+    return {'id': tid}
+
+
+@app.put('/api/print/templates/{tid}')
+def put_template(tid: int, b: printing.TemplateIn, c: Ctx = Depends(company)):
+    _owner(c)
+    with tx() as cur:
+        t = _template(cur, c, tid)
+        if t['kind'] != b.kind: raise Rule('A template belongs to one report or document. Make a new one instead.')
+        _save_template(cur, c, b, tid)
+        engine.audit(cur, c.cid, c.user['id'], 'print_template', tid, 'update', {'kind': b.kind, 'name': b.name.strip(), 'default': b.is_default})
+    return {'id': tid}
+
+
+@app.delete('/api/print/templates/{tid}')
+def drop_template(tid: int, c: Ctx = Depends(company)):
+    _owner(c)
+    with tx() as cur:
+        t = _template(cur, c, tid)
+        cur.execute("DELETE FROM print_template WHERE id=%s", (tid,))
+        engine.audit(cur, c.cid, c.user['id'], 'print_template', tid, 'delete', {'kind': t['kind'], 'name': t['name']})
+    return {'ok': True}
+
+
+@app.post('/api/print/default')
+def set_default_template(b: printing.DefaultIn, c: Ctx = Depends(company)):
+    """Which look a report or document prints with unless someone picks another; none = the built-in Standard."""
+    _owner(c)
+    if b.kind not in printing.KINDS: raise Rule('There is no such report or document.')
+    with tx() as cur:
+        cur.execute("SELECT pg_advisory_xact_lock(724002, %s)", (c.cid,))
+        if b.id and _template(cur, c, b.id)['kind'] != b.kind: raise Rule('That template belongs to a different report or document.')
+        cur.execute("UPDATE print_template SET is_default=false WHERE company_id=%s AND kind=%s AND is_default", (c.cid, b.kind))
+        if b.id: cur.execute("UPDATE print_template SET is_default=true WHERE id=%s", (b.id,))
+        engine.audit(cur, c.cid, c.user['id'], 'print_template', b.id or 0, 'default', {'kind': b.kind})
+    return {'ok': True}
+
+
 # ---------------- employee logins (owner) ----------------
 ROLE_NAMES = {'admin': 'Owner / admin', 'bookkeeper': 'Bookkeeper', 'sales': 'Counter sales', 'store': 'Storekeeper',
               'field_sales': 'Field salesperson', 'cashier': 'Cashier (POS)'}
@@ -2253,6 +2347,14 @@ def _pack(cur, c, pid):
     return p
 
 
+def _pack_company(cur, p):
+    """Name, address and logo for a pack: as they were when it was finalised, or as they are now for a draft."""
+    if p['company_info']: return p['company_info']
+    co = one(cur, "SELECT name, code, reg_no, address1, address2, city, country, currency_symbol FROM company WHERE id=%s", p['company_id'])
+    r = one(cur, "SELECT logo FROM letterhead WHERE company_id=%s", p['company_id']) if p['status'] == 'draft' else None     # packs from before logos stay without one
+    return {**co, 'logo': r and r['logo']}
+
+
 def _pack_reports(cur, p):
     import auditpack
     return p['snapshot'] if p['status'] == 'final' and p['snapshot'] else auditpack.to_json(auditpack.build(cur, p))
@@ -2286,7 +2388,7 @@ def get_pack(pid: int, c: Ctx = Depends(company)):
     with tx() as cur:
         p = _pack(cur, c, pid)
         reps = _pack_reports(cur, p)
-        co = one(cur, "SELECT name, code, reg_no, address1, address2, city, country, currency_symbol FROM company WHERE id=%s", c.cid)
+        co = {k: v for k, v in _pack_company(cur, p).items() if k != 'logo'}
         fin = one(cur, "SELECT full_name FROM app_user WHERE id=%s", p['finalized_by']) if p['finalized_by'] else None
     meta = {k: p[k] for k in ('id', 'title', 'date_from', 'date_to', 'compare', 'prepared_by', 'approved_by', 'cover_note', 'edits', 'status', 'updated_at', 'finalized_at')}
     return {**meta, 'finalized_by': fin and fin['full_name'], 'company': co, 'reports': reps, 'can_edit': c.role == 'admin' and p['status'] == 'draft'}
@@ -2352,8 +2454,8 @@ def finalize_pack(pid: int, b: Finalize, c: Ctx = Depends(company)):
         p = _pack(cur, c, pid)
         if p['status'] != 'draft': raise Rule('This pack is already final.')
         snap = auditpack.to_json(auditpack.build(cur, p))
-        cur.execute("UPDATE audit_pack SET status='final', snapshot=%s, finalized_by=%s, finalized_at=now(), updated_at=now() WHERE id=%s",
-                    (json.dumps(snap), c.user['id'], pid))
+        cur.execute("UPDATE audit_pack SET status='final', snapshot=%s, company_info=%s, finalized_by=%s, finalized_at=now(), updated_at=now() WHERE id=%s",
+                    (json.dumps(snap), json.dumps(_pack_company(cur, p)), c.user['id'], pid))
         if b.lock_period:
             cur.execute("UPDATE company SET locked_until=greatest(coalesce(locked_until, %s), %s) WHERE id=%s", (p['date_to'], p['date_to'], c.cid))
         engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, 'finalize', {'lock_period': b.lock_period})
@@ -2394,7 +2496,7 @@ def pack_file(pid: int, kind: str, c: Ctx = Depends(company)):
     with tx() as cur:
         p = _pack(cur, c, pid)
         reps = _pack_reports(cur, p)
-        co = one(cur, "SELECT name, reg_no, address1, address2, city, country, currency_symbol FROM company WHERE id=%s", c.cid)
+        co = _pack_company(cur, p)
         fin = one(cur, "SELECT full_name FROM app_user WHERE id=%s", p['finalized_by']) if p['finalized_by'] else None
         engine.audit(cur, c.cid, c.user['id'], 'audit_pack', pid, f'download_{kind}', {})
     meta = {**p, 'finalized_by_name': fin and fin['full_name']}
