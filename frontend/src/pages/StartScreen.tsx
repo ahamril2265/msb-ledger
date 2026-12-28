@@ -32,8 +32,8 @@ export default function StartScreen({ setUp = false, codeNeeded = false, onSigne
   const [signIn, setSignIn] = useState<'' | 'open'>('')
   // "Open an existing company": first choose the company, then sign in to it
   const [companies, setCompanies] = useState<{ id: number; code: string; name: string }[] | null>(null)
-  const [chosen, setChosen] = useState<{ id: number; name: string } | null>(null)
-  const openList = async () => { setErr(''); setChosen(null); setSignIn('open'); setCompanies(await api('/start/companies', { quiet: true }).catch(() => [])) }
+  const [chosen, setChosen] = useState<{ id: number; name: string } | null>(null); const [listErr, setListErr] = useState('')
+  const openList = async () => { setErr(''); setListErr(''); setCompanies(null); setChosen(null); setSignIn('open'); try { setCompanies(await api('/start/companies', { quiet: true })) } catch (e: any) { setListErr(e.message) } }
   useEffect(() => { if (setUp && (q.has('restored') || q.has('sample'))) openList() }, [])
   const [tour, setTour] = useState(-1); const [convert, setConvert] = useState(false)
   const [made, setMade] = useState<NewLogin[] | null>(null)          // the sample's logins, shown once
@@ -120,12 +120,16 @@ export default function StartScreen({ setUp = false, codeNeeded = false, onSigne
           <Group justify="flex-end"><Button onClick={() => setConvert(false)}>OK</Button></Group>
         </Stack>
       </Modal>
-      <Modal opened={!!signIn} onClose={() => { setSignIn(''); setChosen(null) }} title={chosen ? `Sign in to ${chosen.name}` : 'Open an existing company'}>
+      <Modal opened={!!signIn} onClose={() => { setSignIn(''); setChosen(null) }} title={chosen ? `Sign in to ${chosen.name}` : companies && !companies.length ? 'Sign in' : 'Open an existing company'}>
         {q.has('restored') && <Alert color="teal" variant="light" mb="md">Backup restored. Choose a company and sign in with a login from the backup.</Alert>}
         {q.has('sample') && <Alert color="teal" variant="light" mb="md">Sample company loaded. Choose a company and sign in as <b>owner</b> with the password you were just shown.</Alert>}
-        {!chosen ? <>
+        {listErr ? <Alert color="red" variant="light"><Text size="sm" mb="xs">{listErr}</Text><Button size="xs" variant="light" onClick={openList}>Try again</Button></Alert>
+        : companies && !companies.length ? <>{/* logins but no company, for example after deleting the only one: without this, nobody could sign in */}
+          <Text size="sm" mb="md">There is no company yet. Sign in as the owner to set up the first one.</Text>
+          <SignInForm onSignedIn={() => { window.location.href = '/admin/' }} />
+        </> : !chosen ? <>
           <Text size="sm" c="dimmed" mb="xs">Companies in MSB Ledger:</Text>
-          {companies === null ? <Text size="sm" c="dimmed">Loading…</Text> : !companies.length ? <Text size="sm">No companies yet.</Text> :
+          {companies === null ? <Text size="sm" c="dimmed">Loading…</Text> :
             <Stack gap={2}>{companies.map(c => (
               <UnstyledButton key={c.id} className="clickable" onClick={() => setChosen(c)} style={{ borderRadius: 8, padding: '10px 12px' }}>
                 <Group wrap="nowrap"><ThemeIcon variant="light" radius="md"><IconBuilding size={18} /></ThemeIcon>

@@ -1881,10 +1881,10 @@ def start_create(b: CreateWithOwner, request: Request, response: Response):
     except NeedCode:
         raise HTTPException(401, 'Type the code from your authenticator app as well.')
     if u['role'] != 'admin': raise HTTPException(403, 'Only the owner can set up a new company.')
-    if not u['mfa_on'] and not u['mfa_waived']: raise HTTPException(403, 'Sign in once on the start screen first to set up two-step sign-in for the owner login.')
+    if not u['mfa_on'] and not u['mfa_waived']: raise HTTPException(403, 'This owner login has not finished its first sign-in. Go back to the start screen, choose "Open an existing company" and sign in once, then create the company.')
     with tx() as cur:
         change = _must_change(cur, u, b.owner_password)
-    if change: raise HTTPException(403, 'Sign in once on the start screen first to choose a new password.')
+    if change: raise HTTPException(403, 'This login needs a new password first. Go back to the start screen, choose "Open an existing company" and sign in once to choose it, then create the company.')
     with tx() as cur:
         made = _create_company(cur, b, u['id'])
         start_session(cur, request, response, u['id'], 'admin', confirmed=u['mfa_on'])
